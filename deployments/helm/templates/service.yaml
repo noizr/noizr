@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-receiver
+  labels:
+    app: {{ .Values.receiver.name }}
+spec:
+  type: {{ .Values.receiver.service.type }}
+  ports:
+  - port: {{ .Values.receiver.service.port }}
+    targetPort: {{ .Values.config.server.port }}
+    protocol: TCP
+    name: http
+  selector:
+    app: {{ .Values.receiver.name }} 

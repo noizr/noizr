@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+data:
+  config.yaml: |
+    server:
+      port: {{ .Values.config.server.port }}
+
+    redis:
+      address: {{ .Values.config.redis.address }}
+      db: {{ .Values.config.redis.db }}
+      # password is injected via environment variable
+
+    openai:
+      model: {{ .Values.config.openai.model | quote }}
+      temperature: {{ .Values.config.openai.temperature }}
+      max_tokens: {{ .Values.config.openai.max_tokens }}
+      {{- if .Values.config.openai.system_prompt }}
+      system_prompt: {{ .Values.config.openai.system_prompt | quote }}
+      {{- end }}
+      # api_key is injected via environment variable
+
+    processor_settings:
+      correlation_timeframe_minutes: {{ .Values.processor.correlationTimeframeMinutes }}
+      min_confidence_score: {{ .Values.processor.minConfidenceScore }}
+      idle_processing_threshold_seconds: {{ .Values.processor.idleProcessingThresholdSeconds }}
+
+    forwarder:
+      enabled: {{ .Values.forwarder.enabled }}
+      url: {{ .Values.forwarder.url | quote }}
+      retry_count: {{ .Values.forwarder.retryCount }}
+      {{- if .Values.forwarder.authToken }}
+      auth_token: {{ .Values.forwarder.authToken | quote }}
+      {{- end }} 

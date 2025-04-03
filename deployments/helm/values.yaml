@@ -1,0 +1,93 @@
+# Default values for Noizr – Universal SOC AI Plugin
+receiver:
+  name: noizr-receiver
+  replicaCount: 1
+  image:
+    repository: ghcr.io/noizr/noizr
+    tag: latest
+    pullPolicy: Always
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+processor:
+  name: noizr-processor
+  replicaCount: 1
+  image:
+    repository: ghcr.io/noizr/noizr
+    tag: latest
+    pullPolicy: Always
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+  correlationTimeframeMinutes: 5
+  minConfidenceScore: 0.7
+  idleProcessingThresholdSeconds: 60
+
+forwarder:
+  name: noizr-forwarder
+  replicaCount: 1
+  image:
+    repository: ghcr.io/noizr/noizr
+    tag: latest
+    pullPolicy: Always
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  enabled: false
+  url: "https://webhook.site/your-webhook-id"
+  authToken: ""
+  retryCount: 3
+
+redis:
+  enabled: true
+  architecture: standalone
+  auth:
+    enabled: true
+    password: ""  # Will be auto-generated if not set
+  master:
+    persistence:
+      enabled: true
+      size: 8Gi
+
+config:
+  server:
+    port: 8080
+  
+  redis:
+    address: "noizr-redis-master:6379"
+    password: ""  # Will be set from Redis values
+    db: 0
+  
+  openai:
+    api_key: ""  # Should be set via secret
+    model: "gpt-4"
+    temperature: 0.1
+    max_tokens: 1024
+    system_prompt: ""  # Uses default if not set
+  
+  processor_settings:
+    correlation_timeframe_minutes: 10
+    min_confidence_score: 0.7
+    idle_processing_threshold_seconds: 60
+  
+  forwarder:
+    enabled: false
+    url: "https://example.com/webhook"
+    auth_token: ""
+    retry_count: 3 

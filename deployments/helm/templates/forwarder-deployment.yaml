@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.forwarder.name }}
+  labels:
+    app: {{ .Values.forwarder.name }}
+spec:
+  replicas: {{ .Values.forwarder.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Values.forwarder.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.forwarder.name }}
+    spec:
+      containers:
+      - name: forwarder
+        image: "{{ .Values.forwarder.image.repository }}:{{ .Values.forwarder.image.tag }}"
+        imagePullPolicy: {{ .Values.forwarder.image.pullPolicy }}
+        command: ["./forwarder"]
+        resources:
+          {{- toYaml .Values.forwarder.resources | nindent 12 }}
+        env:
+        - name: NOIZR_REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "redis.secretName" . }}
+              key: redis-password
+        {{- if .Values.forwarder.authToken }}
+        - name: NOIZR_FORWARDER_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "forwarder.secretName" . }}
+              key: auth-token
+        {{- end }}
+        volumeMounts:
+        - name: config
+          mountPath: /etc/noizr
+      volumes:
+      - name: config
+        configMap:
+          name: {{ .Release.Name }}-config 

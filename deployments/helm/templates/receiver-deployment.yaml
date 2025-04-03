@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.receiver.name }}
+  labels:
+    app: {{ .Values.receiver.name }}
+spec:
+  replicas: {{ .Values.receiver.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Values.receiver.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.receiver.name }}
+    spec:
+      containers:
+      - name: receiver
+        image: "{{ .Values.receiver.image.repository }}:{{ .Values.receiver.image.tag }}"
+        imagePullPolicy: {{ .Values.receiver.image.pullPolicy }}
+        command: ["./receiver"]
+        ports:
+        - containerPort: {{ .Values.config.server.port }}
+        resources:
+          {{- toYaml .Values.receiver.resources | nindent 12 }}
+        env:
+        - name: NOIZR_LOG_LEVEL
+          value: "info"
+        - name: NOIZR_REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "redis.secretName" . }}
+              key: redis-password
+        volumeMounts:
+        - name: config
+          mountPath: /etc/noizr
+      volumes:
+      - name: config
+        configMap:
+          name: {{ .Release.Name }}-config 

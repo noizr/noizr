@@ -1,0 +1,27 @@
+# Noizr - Example Configuration File
+server:
+  port: 8080
+
+redis:
+  address: "localhost:6379"
+  password: ""
+  db: 0
+
+openai:
+  api_key: "your-openai-api-key-here"
+  model: "gpt-4"
+  temperature: 0.1
+  max_tokens: 1024
+  # Uncomment to use a custom system prompt
+  # system_prompt: "Your custom prompt here"
+
+forwarder:
+  enabled: false
+  url: "https://webhook.site/your-webhook-id"
+  auth_token: ""
+  retry_count: 3
+
+processor_settings:
+  correlation_timeframe_minutes: 5
+  min_confidence_score: 0.7
+  idle_processing_threshold_seconds: 60  # Process early if no new events for 60 seconds 

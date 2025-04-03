@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.processor.name }}
+  labels:
+    app: {{ .Values.processor.name }}
+spec:
+  replicas: {{ .Values.processor.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Values.processor.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.processor.name }}
+    spec:
+      containers:
+      - name: processor
+        image: "{{ .Values.processor.image.repository }}:{{ .Values.processor.image.tag }}"
+        imagePullPolicy: {{ .Values.processor.image.pullPolicy }}
+        command: ["./processor"]
+        resources:
+          {{- toYaml .Values.processor.resources | nindent 12 }}
+        env:
+        - name: NOIZR_LOG_LEVEL
+          value: "info"
+        - name: NOIZR_REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "redis.secretName" . }}
+              key: redis-password
+        - name: NOIZR_OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "openai.secretName" . }}
+              key: api-key
+        volumeMounts:
+        - name: config
+          mountPath: /etc/noizr
+      volumes:
+      - name: config
+        configMap:
+          name: {{ .Release.Name }}-config 
