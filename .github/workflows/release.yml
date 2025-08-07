@@ -98,7 +98,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v4
         with:
-          go-version: '1.20'
+          go-version: '1.23'
           cache: true
 
       - name: Get version
@@ -128,7 +128,7 @@ jobs:
             ./cmd/${{ matrix.binary }}
 
       - name: Upload binary
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: noizr-${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}
           path: noizr-${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}
@@ -220,7 +220,7 @@ jobs:
           helm package . --version ${{ steps.version.outputs.version }} --app-version ${{ steps.version.outputs.version }}
 
       - name: Upload Helm chart
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: noizr-helm-chart
           path: deployments/helm/noizr-*.tgz
@@ -248,7 +248,7 @@ jobs:
           echo "VERSION=${VERSION}" >> $GITHUB_ENV
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@v4
 
       - name: Create release
         uses: softprops/action-gh-release@v1
