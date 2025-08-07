@@ -26,4 +26,4 @@ type EnrichedEvent struct {
 	CreatedAt       time.Time    `json:"createdAt"`
 	ConfidenceScore float64      `json:"confidenceScore"`
 	// Add any additional fields from models.go here
-} 
+}

@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 	"time"
-	
+
 	"noizr/pkg/config"
 	"noizr/pkg/logger"
 	"noizr/pkg/models"
@@ -18,17 +18,21 @@ import (
 
 func main() {
 	cfgFile := flag.String("config", "", "config file")
-	logLvl  := flag.String("log-level", "info", "debug|info|warn|error")
+	logLvl := flag.String("log-level", "info", "debug|info|warn|error")
 	flag.Parse()
 
 	logger.Initialize(*logLvl)
 	log := logger.Logger
 
 	cfg, err := config.LoadConfig(*cfgFile)
-	if err != nil { log.Fatalf("config: %v", err) }
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
 
 	redisStore, err := store.NewRedisStore(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
-	if err != nil { log.Fatalf("redis: %v", err) }
+	if err != nil {
+		log.Fatalf("redis: %v", err)
+	}
 	defer redisStore.Close()
 
 	if !cfg.Forwarder.Enabled {
@@ -68,18 +72,22 @@ func main() {
 
 func postEvent(cfg *config.Config, body string) error {
 	req, err := http.NewRequest("POST", cfg.Forwarder.URL, bytes.NewBufferString(body))
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if tok := cfg.Forwarder.AuthToken; tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		b,_ := io.ReadAll(resp.Body)
+		b, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("status %d – %s", resp.StatusCode, string(b))
 	}
 	return nil
@@ -88,25 +96,25 @@ func postEvent(cfg *config.Config, body string) error {
 // forwardEvent sends an event to the configured webhook with retries
 func forwardEvent(ctx context.Context, client *http.Client, event *models.EnrichedEvent, url, authToken string, retries int) error {
 	log := logger.Logger
-	
+
 	// Marshal the event to JSON
 	eventJSON, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	
+
 	// Prepare request
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(eventJSON))
 	if err != nil {
 		return err
 	}
-	
+
 	// Set headers
 	req.Header.Set("Content-Type", "application/json")
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	
+
 	// Try to send with retries
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
@@ -115,22 +123,22 @@ func forwardEvent(ctx context.Context, client *http.Client, event *models.Enrich
 			// Exponential backoff: 1s, 2s, 4s, etc.
 			time.Sleep(time.Duration(1<<uint(attempt-1)) * time.Second)
 		}
-		
+
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		
+
 		defer resp.Body.Close()
-		
+
 		// Check if the request was successful
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil
 		}
-		
+
 		lastErr = fmt.Errorf("received HTTP status %d", resp.StatusCode)
 	}
-	
+
 	return lastErr
-} 
+}

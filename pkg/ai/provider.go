@@ -1,5 +1,5 @@
 // Delete this file or rename it if it contains other useful code
-// For now, we'll keep all the Provider interface definition in interface.go 
+// For now, we'll keep all the Provider interface definition in interface.go
 
 package ai
 
@@ -16,4 +16,4 @@ package ai
 func NewDefaultProvider() Provider {
 	// Implementation...
 	return nil
-} 
+}

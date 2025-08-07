@@ -21,8 +21,8 @@ const (
 	processedEventsSet = "noizr:events:processed"
 	newEventsChannel   = "noizr:events:processed:new"
 	processorGroup     = "noizr:processor-group"
-	processorName      = "processor-1"  // Can be dynamic based on hostname
-	EnrichedEventsKey   = "noizr:enriched_events"
+	processorName      = "processor-1" // Can be dynamic based on hostname
+	EnrichedEventsKey  = "noizr:enriched_events"
 )
 
 // NewRedisStore creates a new Redis store
@@ -32,14 +32,14 @@ func NewRedisStore(address, password string, db int) (*RedisStore, error) {
 		Password: password,
 		DB:       db,
 	})
-	
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	
+
 	if err := client.Ping(ctx).Err(); err != nil {
 		return nil, err
 	}
-	
+
 	// Create consumer group if it doesn't exist
 	// MKSTREAM creates the stream if it doesn't exist
 	err := client.XGroupCreateMkStream(ctx, rawEventsStream, processorGroup, "0").Err()
@@ -47,7 +47,7 @@ func NewRedisStore(address, password string, db int) (*RedisStore, error) {
 		// BUSYGROUP means the group already exists, which is fine
 		return nil, fmt.Errorf("failed to create consumer group: %w", err)
 	}
-	
+
 	return &RedisStore{Client: client}, nil
 }
 
@@ -57,7 +57,7 @@ func (s *RedisStore) AddRawEvent(ctx context.Context, event models.FalcoEvent) e
 	if err != nil {
 		return err
 	}
-	
+
 	// Add to Redis stream
 	return s.Client.XAdd(ctx, &redis.XAddArgs{
 		Stream: rawEventsStream,
@@ -78,16 +78,16 @@ func (s *RedisStore) GetNewEvents(ctx context.Context) ([]models.FalcoEvent, err
 		Count:    10, // Process up to 10 events at a time
 		Block:    0,  // 0 means we'll wait indefinitely
 	}).Result()
-	
+
 	if err != nil && err != redis.Nil {
 		return nil, err
 	}
-	
+
 	// No new messages
 	if err == redis.Nil || len(streams) == 0 || len(streams[0].Messages) == 0 {
 		return nil, nil
 	}
-	
+
 	events := make([]models.FalcoEvent, 0, len(streams[0].Messages))
 	for _, msg := range streams[0].Messages {
 		if data, ok := msg.Values["data"].(string); ok {
@@ -100,7 +100,7 @@ func (s *RedisStore) GetNewEvents(ctx context.Context) ([]models.FalcoEvent, err
 			events = append(events, event)
 		}
 	}
-	
+
 	return events, nil
 }
 
@@ -110,7 +110,7 @@ func (s *RedisStore) StoreProcessedEvent(ctx context.Context, event models.Enric
 	if err != nil {
 		return err
 	}
-	
+
 	// Store in Redis
 	return s.Client.LPush(ctx, EnrichedEventsKey, data).Err()
 }
@@ -121,12 +121,12 @@ func (s *RedisStore) GetProcessedEvent(ctx context.Context, id string) (*models.
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var event models.EnrichedEvent
 	if err := json.Unmarshal([]byte(data), &event); err != nil {
 		return nil, err
 	}
-	
+
 	return &event, nil
 }
 
@@ -135,7 +135,7 @@ func (s *RedisStore) AcknowledgeEvents(ctx context.Context, streamIDs []string) 
 	if len(streamIDs) == 0 {
 		return nil
 	}
-	
+
 	// Acknowledge processing of messages
 	return s.Client.XAck(ctx, rawEventsStream, processorGroup, streamIDs...).Err()
 }
@@ -166,4 +166,4 @@ func (r *RedisStore) PopEnrichedEvent(ctx context.Context, block time.Duration) 
 		return "", fmt.Errorf("unexpected BRPOP reply: %#v", res)
 	}
 	return res[1], nil
-} 
+}

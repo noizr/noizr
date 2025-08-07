@@ -14,7 +14,7 @@ var Logger = logrus.New()
 func Initialize(level string) {
 	Logger.SetOutput(os.Stdout)
 	Logger.SetFormatter(&logrus.JSONFormatter{})
-	
+
 	switch level {
 	case "debug":
 		Logger.SetLevel(logrus.DebugLevel)
@@ -31,10 +31,10 @@ func Initialize(level string) {
 
 // Level helpers ------------------------------------------------------
 func IsDebug() bool { return Logger.Level == logrus.DebugLevel }
-func IsInfo()  bool { return Logger.Level >= logrus.InfoLevel }
+func IsInfo() bool  { return Logger.Level >= logrus.InfoLevel }
 
 // If callers really need the raw Level:
-type Level = logrus.Level   // re-export
+type Level = logrus.Level // re-export
 
 // Pretty-print helpers ----------------------------------------------
 func DebugJSON(msg string, data interface{}) {
@@ -44,7 +44,7 @@ func DebugJSON(msg string, data interface{}) {
 			Logger.Errorf("Failed to marshal JSON for logging: %v", err)
 			return
 		}
-		
+
 		Logger.Debug(fmt.Sprintf("%s\n%s", msg, string(jsonData)))
 	}
 }
@@ -56,7 +56,7 @@ func InfoJSON(msg string, data interface{}) {
 			Logger.Errorf("Failed to marshal JSON for logging: %v", err)
 			return
 		}
-		
+
 		Logger.Info(fmt.Sprintf("%s\n%s", msg, string(jsonData)))
 	}
-} 
+}
