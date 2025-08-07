@@ -36,6 +36,20 @@ Noizr uses a microservices architecture with three main components that work tog
 4. High-confidence threats are stored as enriched events in a Redis list (`noizr:enriched_events`)
 5. The Alert Forwarder consumes events from the Redis list and forwards them to external systems (e.g., SIEMs, alerting platforms)
 
+## Docker Images
+
+Noizr provides separate Docker images for each component, following microservices best practices:
+
+- **`ghcr.io/noizr/noizr-receiver`** - Event Receiver service
+- **`ghcr.io/noizr/noizr-processor`** - AI Event Processor service  
+- **`ghcr.io/noizr/noizr-forwarder`** - Alert Forwarder service
+
+Each image contains only the necessary binary and runtime dependencies, providing:
+- Smaller attack surface
+- Faster deployments
+- Independent scaling
+- Better resource utilization
+
 ## Components
 
 ### Event Receiver

@@ -10,7 +10,7 @@ receiver:
   name: noizr-receiver
   replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
+    repository: ghcr.io/noizr/noizr-receiver
     tag: latest
     pullPolicy: Always
   service:
@@ -43,7 +43,7 @@ processor:
   name: noizr-processor
   replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
+    repository: ghcr.io/noizr/noizr-processor
     tag: latest
     pullPolicy: Always
   resources:
@@ -70,7 +70,7 @@ forwarder:
   name: noizr-forwarder
   replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
+    repository: ghcr.io/noizr/noizr-forwarder
     tag: latest
     pullPolicy: Always
   resources:

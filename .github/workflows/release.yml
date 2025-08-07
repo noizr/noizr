@@ -12,8 +12,6 @@ on:
         default: 'v1.1.0'
 
 env:
-  IMAGE_NAME: noizr
-  IMAGE_TAG: latest
   REGISTRY: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
 
 jobs:
@@ -160,21 +158,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build Docker Image
+      - name: Build Receiver Image
         run: |
-          echo "🐳 Building Docker image..."
+          echo "🐳 Building noizr-receiver image..."
           docker build -f ./deployments/docker/Dockerfile \
             --build-arg VERSION=${{ steps.version.outputs.version }} \
             --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
             --build-arg DATE=${{ steps.date.outputs.date }} \
-            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
-          docker tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+            --target receiver \
+            -t ${{ env.REGISTRY }}/noizr-receiver:latest \
+            -t ${{ env.REGISTRY }}/noizr-receiver:${{ steps.version.outputs.version }} .
 
-      - name: Push Image to Registry
+      - name: Build Processor Image
         run: |
-          echo "Pushing image to registry..."
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+          echo "🐳 Building noizr-processor image..."
+          docker build -f ./deployments/docker/Dockerfile \
+            --build-arg VERSION=${{ steps.version.outputs.version }} \
+            --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
+            --build-arg DATE=${{ steps.date.outputs.date }} \
+            --target processor \
+            -t ${{ env.REGISTRY }}/noizr-processor:latest \
+            -t ${{ env.REGISTRY }}/noizr-processor:${{ steps.version.outputs.version }} .
+
+      - name: Build Forwarder Image
+        run: |
+          echo "🐳 Building noizr-forwarder image..."
+          docker build -f ./deployments/docker/Dockerfile \
+            --build-arg VERSION=${{ steps.version.outputs.version }} \
+            --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
+            --build-arg DATE=${{ steps.date.outputs.date }} \
+            --target forwarder \
+            -t ${{ env.REGISTRY }}/noizr-forwarder:latest \
+            -t ${{ env.REGISTRY }}/noizr-forwarder:${{ steps.version.outputs.version }} .
+
+      - name: Push Images to Registry
+        run: |
+          echo "Pushing images to registry..."
+          docker push ${{ env.REGISTRY }}/noizr-receiver:latest
+          docker push ${{ env.REGISTRY }}/noizr-receiver:${{ steps.version.outputs.version }}
+          docker push ${{ env.REGISTRY }}/noizr-processor:latest
+          docker push ${{ env.REGISTRY }}/noizr-processor:${{ steps.version.outputs.version }}
+          docker push ${{ env.REGISTRY }}/noizr-forwarder:latest
+          docker push ${{ env.REGISTRY }}/noizr-forwarder:${{ steps.version.outputs.version }}
 
   helm:
     name: Package Helm Chart
