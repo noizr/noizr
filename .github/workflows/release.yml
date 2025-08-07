@@ -13,7 +13,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/${{ github.event.repository.name }}
+  IMAGE_NAME: ${{ github.repository_owner }}/noizr
 
 jobs:
   test:
@@ -159,19 +159,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build Docker image
+      - name: Build and push Docker image
         run: |
           docker build -f ./deployments/docker/Dockerfile \
             --build-arg VERSION=${{ steps.version.outputs.version }} \
             --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
             --build-arg DATE=${{ steps.date.outputs.date }} \
-            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }} \
-            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest .
-
-      - name: Push Docker image
-        run: |
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            -t ghcr.io/${{ github.repository_owner }}/noizr:${{ steps.version.outputs.version }} \
+            -t ghcr.io/${{ github.repository_owner }}/noizr:latest .
+          docker push ghcr.io/${{ github.repository_owner }}/noizr:${{ steps.version.outputs.version }}
+          docker push ghcr.io/${{ github.repository_owner }}/noizr:latest
 
   helm:
     name: Package Helm Chart
