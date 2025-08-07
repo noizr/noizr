@@ -72,24 +72,6 @@ jobs:
           - os: linux
             arch: arm64
             binary: forwarder
-          - os: darwin
-            arch: amd64
-            binary: receiver
-          - os: darwin
-            arch: arm64
-            binary: receiver
-          - os: darwin
-            arch: amd64
-            binary: processor
-          - os: darwin
-            arch: arm64
-            binary: processor
-          - os: darwin
-            arch: amd64
-            binary: forwarder
-          - os: darwin
-            arch: arm64
-            binary: forwarder
 
     steps:
       - name: Checkout code
@@ -262,9 +244,8 @@ jobs:
             ## 🎉 Noizr ${{ steps.version.outputs.version }} Release
             
             ### 📦 Binaries
-            This release includes pre-built binaries for multiple platforms:
+            This release includes pre-built binaries for Linux:
             - Linux (amd64, arm64)
-            - macOS (amd64, arm64)
             
             ### 🐳 Docker Image
             ```bash
@@ -290,8 +271,6 @@ jobs:
           files: |
             noizr-*-linux-amd64
             noizr-*-linux-arm64
-            noizr-*-darwin-amd64
-            noizr-*-darwin-arm64
             noizr-helm-chart/*.tgz
           draft: false
           prerelease: false 
