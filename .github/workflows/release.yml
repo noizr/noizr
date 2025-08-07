@@ -124,6 +124,7 @@ jobs:
       packages: write
       id-token: write
       actions: write
+      security-events: write
 
     steps:
       - name: Checkout code
