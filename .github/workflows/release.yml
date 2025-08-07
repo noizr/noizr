@@ -12,8 +12,9 @@ on:
         default: 'v1.1.0'
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/noizr
+  IMAGE_NAME: noizr
+  IMAGE_TAG: latest
+  REGISTRY: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
 
 jobs:
   test:
@@ -159,16 +160,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Docker image
+      - name: Build Docker Image
         run: |
+          echo "🐳 Building Docker image..."
           docker build -f ./deployments/docker/Dockerfile \
             --build-arg VERSION=${{ steps.version.outputs.version }} \
             --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
             --build-arg DATE=${{ steps.date.outputs.date }} \
-            -t ghcr.io/${{ github.repository_owner }}/noizr:${{ steps.version.outputs.version }} \
-            -t ghcr.io/${{ github.repository_owner }}/noizr:latest .
-          docker push ghcr.io/${{ github.repository_owner }}/noizr:${{ steps.version.outputs.version }}
-          docker push ghcr.io/${{ github.repository_owner }}/noizr:latest
+            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
+          docker tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+
+      - name: Push Image to Registry
+        run: |
+          echo "Pushing image to registry..."
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
 
   helm:
     name: Package Helm Chart
