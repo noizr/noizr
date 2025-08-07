@@ -3,27 +3,59 @@ kind: Deployment
 metadata:
   name: {{ .Values.processor.name }}
   labels:
+    {{- include "noizr.labels" . | nindent 4 }}
     app: {{ .Values.processor.name }}
 spec:
   replicas: {{ .Values.processor.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: {{ .Values.processor.name }}
   template:
     metadata:
       labels:
+        {{- include "noizr.labels" . | nindent 8 }}
         app: {{ .Values.processor.name }}
+      annotations:
+        prometheus.io/scrape: "{{ .Values.metrics.enabled }}"
+        prometheus.io/port: "{{ .Values.config.server.port }}"
+        prometheus.io/path: "{{ .Values.metrics.path }}"
     spec:
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       containers:
       - name: processor
         image: "{{ .Values.processor.image.repository }}:{{ .Values.processor.image.tag }}"
         imagePullPolicy: {{ .Values.processor.image.pullPolicy }}
         command: ["./processor"]
+        args:
+        - "--config"
+        - "/etc/noizr/config.yaml"
+        - "--log-level"
+        - "{{ .Values.logging.level }}"
+        ports:
+        - name: http
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
+        - name: metrics
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
         resources:
           {{- toYaml .Values.processor.resources | nindent 12 }}
         env:
         - name: NOIZR_LOG_LEVEL
-          value: "info"
+          value: "{{ .Values.logging.level }}"
         - name: NOIZR_REDIS_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -34,10 +66,48 @@ spec:
             secretKeyRef:
               name: {{ include "openai.secretName" . }}
               key: api-key
+        {{- if .Values.processor.env }}
+        {{- toYaml .Values.processor.env | nindent 8 }}
+        {{- end }}
+        livenessProbe:
+          httpGet:
+            path: {{ .Values.health.path }}
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: {{ .Values.health.path }}
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
         volumeMounts:
         - name: config
           mountPath: /etc/noizr
+          readOnly: true
+        {{- if .Values.processor.volumeMounts }}
+        {{- toYaml .Values.processor.volumeMounts | nindent 8 }}
+        {{- end }}
       volumes:
       - name: config
         configMap:
-          name: {{ .Release.Name }}-config 
+          name: {{ .Release.Name }}-config
+      {{- if .Values.processor.volumes }}
+      {{- toYaml .Values.processor.volumes | nindent 6 }}
+      {{- end }}
+      {{- if .Values.processor.nodeSelector }}
+      nodeSelector:
+        {{- toYaml .Values.processor.nodeSelector | nindent 8 }}
+      {{- end }}
+      {{- if .Values.processor.affinity }}
+      affinity:
+        {{- toYaml .Values.processor.affinity | nindent 8 }}
+      {{- end }}
+      {{- if .Values.processor.tolerations }}
+      tolerations:
+        {{- toYaml .Values.processor.tolerations | nindent 8 }}
+      {{- end }} 

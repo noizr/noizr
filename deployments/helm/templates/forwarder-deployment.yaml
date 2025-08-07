@@ -3,30 +3,69 @@ kind: Deployment
 metadata:
   name: {{ .Values.forwarder.name }}
   labels:
+    {{- include "noizr.labels" . | nindent 4 }}
     app: {{ .Values.forwarder.name }}
 spec:
   replicas: {{ .Values.forwarder.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: {{ .Values.forwarder.name }}
   template:
     metadata:
       labels:
+        {{- include "noizr.labels" . | nindent 8 }}
         app: {{ .Values.forwarder.name }}
+      annotations:
+        prometheus.io/scrape: "{{ .Values.metrics.enabled }}"
+        prometheus.io/port: "{{ .Values.config.server.port }}"
+        prometheus.io/path: "{{ .Values.metrics.path }}"
     spec:
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       containers:
       - name: forwarder
         image: "{{ .Values.forwarder.image.repository }}:{{ .Values.forwarder.image.tag }}"
         imagePullPolicy: {{ .Values.forwarder.image.pullPolicy }}
         command: ["./forwarder"]
+        args:
+        - "--config"
+        - "/etc/noizr/config.yaml"
+        - "--log-level"
+        - "{{ .Values.logging.level }}"
+        ports:
+        - name: http
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
+        - name: metrics
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
         resources:
           {{- toYaml .Values.forwarder.resources | nindent 12 }}
         env:
+        - name: NOIZR_LOG_LEVEL
+          value: "{{ .Values.logging.level }}"
         - name: NOIZR_REDIS_PASSWORD
           valueFrom:
             secretKeyRef:
               name: {{ include "redis.secretName" . }}
               key: redis-password
+        - name: NOIZR_OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "openai.secretName" . }}
+              key: api-key
         {{- if .Values.forwarder.authToken }}
         - name: NOIZR_FORWARDER_AUTH_TOKEN
           valueFrom:
@@ -34,10 +73,48 @@ spec:
               name: {{ include "forwarder.secretName" . }}
               key: auth-token
         {{- end }}
+        {{- if .Values.forwarder.env }}
+        {{- toYaml .Values.forwarder.env | nindent 8 }}
+        {{- end }}
+        livenessProbe:
+          httpGet:
+            path: {{ .Values.health.path }}
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: {{ .Values.health.path }}
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
         volumeMounts:
         - name: config
           mountPath: /etc/noizr
+          readOnly: true
+        {{- if .Values.forwarder.volumeMounts }}
+        {{- toYaml .Values.forwarder.volumeMounts | nindent 8 }}
+        {{- end }}
       volumes:
       - name: config
         configMap:
-          name: {{ .Release.Name }}-config 
+          name: {{ .Release.Name }}-config
+      {{- if .Values.forwarder.volumes }}
+      {{- toYaml .Values.forwarder.volumes | nindent 6 }}
+      {{- end }}
+      {{- if .Values.forwarder.nodeSelector }}
+      nodeSelector:
+        {{- toYaml .Values.forwarder.nodeSelector | nindent 8 }}
+      {{- end }}
+      {{- if .Values.forwarder.affinity }}
+      affinity:
+        {{- toYaml .Values.forwarder.affinity | nindent 8 }}
+      {{- end }}
+      {{- if .Values.forwarder.tolerations }}
+      tolerations:
+        {{- toYaml .Values.forwarder.tolerations | nindent 8 }}
+      {{- end }} 
