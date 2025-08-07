@@ -7,11 +7,15 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/gorilla/mux"
 	"noizr/pkg/config"
+	"noizr/pkg/health"
 	"noizr/pkg/logger"
+	"noizr/pkg/metrics"
 	"noizr/pkg/models"
 	"noizr/pkg/store"
+
+	"github.com/gorilla/mux"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // Global variable for Redis store to make it accessible to handlers
@@ -46,25 +50,31 @@ func main() {
 
 	// Create router
 	router := mux.NewRouter()
-	
+
+	// Initialize health checker
+	healthChecker := health.NewHealthChecker(redisStore, nil)
+
 	// Register routes
-	router.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
-	}).Methods("GET")
-	
+	router.HandleFunc("/health", healthChecker.HealthHandler()).Methods("GET")
+
+	// Register metrics endpoint
+	if cfg.Metrics.Enabled {
+		router.Handle(cfg.Metrics.Path, promhttp.Handler()).Methods("GET")
+		log.Infof("Metrics endpoint enabled at %s", cfg.Metrics.Path)
+	}
+
 	// Register Falco events endpoint
 	router.HandleFunc("/api/events/falco", handleFalcoEvent).Methods("POST")
-	
+
 	// Log server startup information
 	serverAddr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Infof("Starting Noizr receiver on port %d", cfg.Server.Port)
 	log.Infof("Redis connected at %s", cfg.Redis.Address)
-	
+
 	if logger.IsDebug() {
 		log.Debug("Running in DEBUG mode - full event details will be logged")
 	}
-	
+
 	// Start the server
 	if err := http.ListenAndServe(serverAddr, router); err != nil {
 		log.Fatalf("Server failed: %v", err)
@@ -74,7 +84,7 @@ func main() {
 // Add debug logging for incoming Falco events
 func handleFalcoEvent(w http.ResponseWriter, r *http.Request) {
 	log := logger.Logger
-	
+
 	// Read the request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -82,7 +92,7 @@ func handleFalcoEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to read request body", http.StatusBadRequest)
 		return
 	}
-	
+
 	// Parse the Falco event
 	var event models.FalcoEvent
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -90,7 +100,10 @@ func handleFalcoEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to parse Falco event", http.StatusBadRequest)
 		return
 	}
-	
+
+	// Record metrics
+	metrics.RecordEventReceived(event.Source, event.Rule)
+
 	// Log the event in debug mode
 	if logger.IsDebug() {
 		prettyJSON, err := json.MarshalIndent(event, "", "  ")
@@ -103,15 +116,15 @@ func handleFalcoEvent(w http.ResponseWriter, r *http.Request) {
 		// Just log a summary in non-debug mode
 		log.Infof("Received Falco event: Rule=%s Priority=%s", event.Rule, event.Priority)
 	}
-	
+
 	// Store the event in Redis
 	if err := redisStore.AddRawEvent(r.Context(), event); err != nil {
 		log.Errorf("Failed to store event: %v", err)
 		http.Error(w, "Failed to store event", http.StatusInternalServerError)
 		return
 	}
-	
+
 	// Return a success response
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status":"accepted"}`))
-} 
+}

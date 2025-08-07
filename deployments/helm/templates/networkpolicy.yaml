@@ -1,0 +1,43 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.receiver.name }}-network-policy
+  labels:
+    {{- include "noizr.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Values.receiver.name }}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: {{ .Release.Namespace }}
+    ports:
+    - protocol: TCP
+      port: {{ .Values.config.server.port }}
+  {{- if .Values.networkPolicy.ingressRules }}
+  {{- toYaml .Values.networkPolicy.ingressRules | nindent 2 }}
+  {{- end }}
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: {{ .Release.Namespace }}
+    ports:
+    - protocol: TCP
+      port: 6379
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 80
+  {{- if .Values.networkPolicy.egressRules }}
+  {{- toYaml .Values.networkPolicy.egressRules | nindent 2 }}
+  {{- end }}
+{{- end }} 

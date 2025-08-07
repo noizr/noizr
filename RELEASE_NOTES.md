@@ -1,0 +1,195 @@
+# Noizr v1.1.0 - Enhanced Production Features
+
+## 🎉 Overview
+
+This release enhances Noizr with production-ready features including comprehensive observability, reliability improvements, and enterprise-grade deployment capabilities while maintaining full backward compatibility.
+
+## 🚀 New Features
+
+### 📊 **Observability & Monitoring**
+- **Prometheus Metrics**: Comprehensive metrics collection for events, processing, errors, and AI usage
+- **Health Checks**: Robust health monitoring for Redis and AI providers with detailed status reporting
+- **ServiceMonitor**: Automatic Prometheus discovery and scraping configuration
+- **Cost Tracking**: AI token usage and cost estimation metrics
+- **Queue Monitoring**: Real-time queue size and processing rate tracking
+
+### 🔒 **Reliability & Resilience**
+- **Circuit Breaker Pattern**: Prevents cascading failures with configurable failure thresholds
+- **Graceful Degradation**: System continues operating when external services are unavailable
+- **Health Endpoints**: `/health` endpoint with detailed component status
+- **Error Tracking**: Comprehensive error metrics by component and type
+
+### ⚡ **Scalability & Performance**
+- **Horizontal Pod Autoscaler**: Automatic scaling based on CPU and memory usage
+- **Pod Disruption Budget**: Ensures high availability during cluster maintenance
+- **Rolling Updates**: Zero-downtime deployments with configurable strategies
+- **Resource Management**: Proper CPU and memory limits with requests
+
+### 🛡️ **Security Enhancements**
+- **Non-Root Containers**: All containers run as non-root user (UID 1000)
+- **Security Contexts**: Kubernetes security contexts for pod security
+- **Network Policies**: Secure network communication between components
+- **Secret Management**: Environment variable overrides for sensitive data
+
+## 📦 **Infrastructure Improvements**
+
+### 🐳 **Docker Enhancements**
+- **Multi-Stage Builds**: Smaller, more secure container images
+- **Health Checks**: Built-in container health monitoring
+- **Version Injection**: Git commit and build information in binaries
+- **Security Hardening**: Non-root user, minimal runtime dependencies
+
+### ☸️ **Kubernetes Features**
+- **Enhanced Helm Charts**: Production-ready deployment templates
+- **Service Accounts**: Proper RBAC and service account management
+- **Node Affinity**: Configurable pod placement strategies
+- **Tolerations**: Support for tainted nodes and special hardware
+
+## ⚙️ **Configuration & Management**
+
+### 🔧 **Enhanced Configuration**
+- **Validation**: Comprehensive validation for all configuration parameters
+- **Environment Variables**: Secure secret management via environment variables
+- **Defaults**: Sensible defaults with extensive customization options
+- **Error Handling**: Detailed error messages for configuration issues
+
+### 📋 **New Configuration Sections**
+```yaml
+# Metrics configuration
+metrics:
+  enabled: true
+  path: "/metrics"
+
+# Health check configuration
+health:
+  enabled: true
+  path: "/health"
+
+# Circuit breaker configuration
+circuit_breaker:
+  failure_threshold: 5
+  timeout: "30s"
+  success_threshold: 3
+
+# Logging configuration
+logging:
+  level: "info"
+  format: "json"
+  output_path: ""
+```
+
+## 📈 **Available Metrics**
+
+### Event Metrics
+- `noizr_events_received_total` - Events received by source and rule
+- `noizr_events_processed_total` - Events processed by severity and confidence
+- `noizr_events_forwarded_total` - Events forwarded to external systems
+
+### Processing Metrics
+- `noizr_processing_duration_seconds` - Processing time by component
+- `noizr_ai_analysis_duration_seconds` - AI analysis time
+- `noizr_queue_size` - Current queue sizes
+
+### Error & Health Metrics
+- `noizr_errors_total` - Errors by component and type
+- `noizr_health_status` - Component health status (1=healthy, 0=unhealthy)
+
+### AI Metrics
+- `noizr_ai_tokens_used_total` - Token usage by model and type
+- `noizr_ai_cost_estimate_usd` - Estimated AI costs
+
+## 🧪 **Testing & Quality**
+
+### ✅ **Testing Framework**
+- **Unit Tests**: Comprehensive test coverage for metrics and utilities
+- **Integration Tests**: Framework for end-to-end testing
+- **Benchmarks**: Performance benchmarking capabilities
+- **Coverage Reporting**: Detailed test coverage analysis
+
+### 🔧 **Code Quality**
+- **Linting**: Enhanced code quality checks
+- **Formatting**: Consistent code formatting
+- **Validation**: Configuration and input validation
+
+## 🔄 **Backward Compatibility**
+
+This release maintains full backward compatibility with v1.0.0:
+- All existing configuration options continue to work
+- API endpoints remain unchanged
+- Existing deployments can be upgraded without configuration changes
+- New features are opt-in and disabled by default
+
+## 🚀 **Deployment Features**
+
+### Autoscaling Configuration
+```yaml
+autoscaling:
+  enabled: false  # Disabled by default
+  minReplicas: 1
+  maxReplicas: 10
+  cpu:
+    targetAverageUtilization: 70
+  memory:
+    targetAverageUtilization: 80
+```
+
+### Monitoring Configuration
+```yaml
+monitoring:
+  enabled: false  # Disabled by default
+  scrapeInterval: "30s"
+  scrapeTimeout: "10s"
+```
+
+## 🔧 **Upgrade Guide**
+
+### From v1.0.0 to v1.1.0
+
+1. **No Breaking Changes**: Existing configurations work without modification
+2. **Optional Features**: Enable new features as needed:
+   ```yaml
+   # Enable metrics (optional)
+   metrics:
+     enabled: true
+   
+   # Enable health checks (optional)
+   health:
+     enabled: true
+   ```
+3. **Gradual Rollout**: Deploy with new features disabled first, then enable incrementally
+
+## 📊 **Performance Improvements**
+
+- **Reduced Memory Usage**: Optimized data structures and processing
+- **Faster Startup**: Improved initialization and health checking
+- **Better Error Handling**: Graceful degradation and recovery
+- **Enhanced Logging**: Structured logging with configurable levels
+
+## 🔮 **Future Roadmap**
+
+### Planned Features for v1.2.0
+- **Additional AI Providers**: Support for Azure OpenAI, Anthropic Claude
+- **Advanced Correlation**: Cross-source event correlation
+- **Web Dashboard**: Real-time monitoring and management UI
+- **Alert Rules**: Configurable alerting based on metrics
+- **Data Retention**: Configurable event retention policies
+
+## 🎯 **Contributors**
+
+This release includes contributions from the Noizr development team with focus on:
+- Production readiness and reliability
+- Enterprise security requirements
+- Kubernetes best practices
+- Observability and monitoring
+- Performance optimization
+
+## 🔗 **Documentation**
+
+- [Installation Guide](README.md#setup-and-deployment)
+- [Configuration Reference](README.md#configuration)
+- [Monitoring Setup](README.md#monitoring-and-operations)
+- [Troubleshooting Guide](README.md#troubleshooting)
+
+---
+
+**Noizr v1.1.0** enhances the existing functionality with production-ready features while maintaining full backward compatibility. This release makes Noizr suitable for enterprise environments without requiring any changes to existing deployments. 

@@ -1,4 +1,11 @@
 # Default values for Noizr – Universal SOC AI Plugin
+
+# Global settings
+global:
+  imagePullSecrets: []
+  # - name: my-registry-secret
+
+# Receiver configuration
 receiver:
   name: noizr-receiver
   replicaCount: 1
@@ -16,7 +23,22 @@ receiver:
     requests:
       cpu: 100m
       memory: 128Mi
+  # Additional environment variables
+  env: []
+  # - name: ADDITIONAL_ENV
+  #   value: "value"
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
+  # Additional volume mounts
+  volumeMounts: []
+  # Additional volumes
+  volumes: []
 
+# Processor configuration
 processor:
   name: noizr-processor
   replicaCount: 1
@@ -34,7 +56,16 @@ processor:
   correlationTimeframeMinutes: 5
   minConfidenceScore: 0.7
   idleProcessingThresholdSeconds: 60
+  # Additional environment variables
+  env: []
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
 
+# Forwarder configuration
 forwarder:
   name: noizr-forwarder
   replicaCount: 1
@@ -53,7 +84,16 @@ forwarder:
   url: "https://webhook.site/your-webhook-id"
   authToken: ""
   retryCount: 3
+  # Additional environment variables
+  env: []
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
 
+# Redis configuration
 redis:
   enabled: true
   architecture: standalone
@@ -64,7 +104,15 @@ redis:
     persistence:
       enabled: true
       size: 8Gi
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 512Mi
 
+# Application configuration
 config:
   server:
     port: 8080
@@ -90,4 +138,87 @@ config:
     enabled: false
     url: "https://example.com/webhook"
     auth_token: ""
-    retry_count: 3 
+    retry_count: 3
+
+  # Metrics configuration
+  metrics:
+    enabled: true
+    path: "/metrics"
+
+  # Health check configuration
+  health:
+    enabled: true
+    path: "/health"
+
+  # Circuit breaker configuration
+  circuit_breaker:
+    failure_threshold: 5
+    timeout: "30s"
+    success_threshold: 3
+
+  # Logging configuration
+  logging:
+    level: "info"
+    format: "json"
+    output_path: ""
+
+# Monitoring configuration
+monitoring:
+  enabled: false
+  scrapeInterval: "30s"
+  scrapeTimeout: "10s"
+  additionalLabels: {}
+  # basicAuth:
+  #   secretName: monitoring-auth
+  # tlsConfig:
+  #   insecureSkipVerify: true
+
+# Autoscaling configuration
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 10
+  cpu:
+    targetAverageUtilization: 70
+  memory:
+    targetAverageUtilization: 80
+  scaleDown:
+    stabilizationWindowSeconds: 300
+    percent: 10
+    periodSeconds: 60
+  scaleUp:
+    stabilizationWindowSeconds: 60
+    percent: 100
+    periodSeconds: 15
+    pods: 4
+  customMetrics: []
+
+# Ingress configuration
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: noizr.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Service account configuration
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Pod disruption budget
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  maxUnavailable: 1
+
+# Network policies
+networkPolicy:
+  enabled: false
+  ingressRules: []
+  egressRules: [] 

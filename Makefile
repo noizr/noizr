@@ -48,6 +48,16 @@ test-coverage:
 	go test -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
 
+# Run integration tests
+.PHONY: test-integration
+test-integration:
+	go test -tags=integration ./...
+
+# Run benchmarks
+.PHONY: benchmark
+benchmark:
+	go test -bench=. ./...
+
 # Run linting
 .PHONY: lint
 lint:
@@ -76,6 +86,9 @@ docker-init:
 docker-build: docker-init
 	docker buildx build \
 		--platform $(DOCKER_PLATFORMS) \
+		--build-arg VERSION=$(shell git describe --tags --always --dirty) \
+		--build-arg COMMIT=$(shell git rev-parse HEAD) \
+		--build-arg DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ) \
 		-t $(DOCKER_REPO):$(DOCKER_TAG) \
 		-f deployments/docker/Dockerfile \
 		--push .
@@ -138,6 +151,8 @@ help:
 	@echo "  make build          Build all binaries"
 	@echo "  make test           Run tests"
 	@echo "  make test-coverage  Run tests with coverage report"
+	@echo "  make test-integration Run integration tests"
+	@echo "  make benchmark      Run benchmarks"
 	@echo "  make lint           Run linting checks"
 	@echo "  make fmt            Format code"
 	@echo "  make clean          Clean build artifacts"
