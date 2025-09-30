@@ -64,6 +64,8 @@ redis:
     persistence:
       enabled: true
       size: 8Gi
+  image:
+    repository: bitnamilegacy/redis
 
 config:
   server:
