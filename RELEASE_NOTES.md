@@ -1,3 +1,37 @@
+# Noizr v1.2.0 - Web console and central Falco management
+
+## Alerts
+
+- **Machines and clusters are kept apart.** Before, alerts from different machines were merged if they did not come from a container.
+- **Repeats are counted.** The same event is analyzed once. If it comes back within an hour, it is added to the earlier alert without another AI call or notification.
+- **Credentials are masked** before an event is stored or sent to the AI, as far as noizr recognizes them.
+- **Only known senders are accepted.** Falco needs a token.
+- **All results are kept** for 30 days, including those the AI judged harmless, with its reasoning.
+
+## Web console
+
+- Review alerts, see why the AI decided as it did, and mark false positives.
+- See which rules alert most, and the state of Falco on every node of every cluster.
+
+## Rule tuning
+
+- Noizr suggests a Falco rule exception from a false positive and shows what it would have hidden. After your approval it is rolled out through the Falco operator.
+- Exceptions that Falco cannot load are taken back.
+
+## Several clusters
+
+- A new agent runs next to Falco in each cluster. It has its own chart, `noizr-agent`, which can also install Falco.
+
+## Before you upgrade
+
+- **Falco has to send a token**, or its alerts are refused. After the upgrade, change `http_output.url` to `http://local:<token>@<release>-receiver.<namespace>:8080/api/events/falco`. The token is in the secret `<release>-credentials` as `cluster-token`. To keep the old URL working until then, set `receiver.allowAnonymous: true`.
+- **Tools that only render the chart**, such as Argo CD, need `credentials.existingSecret`. Otherwise the token and the admin password change with every render.
+- **The agent gets permissions**: it may read pods in the cluster and the resources of the Falco operator, and create `Rulesfile` resources, of which it changes only `noizr-tuning`. Set `agent.enabled: false` if you don't want it.
+- **Webhook messages have more fields.** The existing ones did not change. Set `processor.repeatWindowMinutes: 0` to be notified about repeats as before.
+- The Falco operator's resources are still `v1alpha1`. Noizr was tested with operator 0.5.0 and Falco 0.45.2.
+
+---
+
 # Noizr v1.1.1 - v1.1.0, working
 
 v1.1.0 could not be deployed from its Helm chart, and several features in its notes were not connected to the code. This release makes them work.
