@@ -1,7 +1,6 @@
 package circuitbreaker
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"time"
@@ -41,7 +40,7 @@ type CircuitBreaker struct {
 
 	// State
 	state State
-	count int // Current failure count
+	count int // Failures in a row, or successes in a row while half-open
 
 	// Timing
 	lastFailure time.Time
@@ -68,10 +67,13 @@ func (cb *CircuitBreaker) OnStateChange(callback func(from, to State)) {
 	cb.onStateChange = callback
 }
 
+// ErrOpen is returned by Execute while calls are being held back
+var ErrOpen = errors.New("circuit breaker is open")
+
 // Execute runs a function with circuit breaker protection
-func (cb *CircuitBreaker) Execute(ctx context.Context, fn func() error) error {
-	if !cb.Ready() {
-		return errors.New("circuit breaker is open")
+func (cb *CircuitBreaker) Execute(fn func() error) error {
+	if !cb.allow() {
+		return ErrOpen
 	}
 
 	err := fn()
@@ -79,21 +81,20 @@ func (cb *CircuitBreaker) Execute(ctx context.Context, fn func() error) error {
 	return err
 }
 
-// Ready checks if the circuit breaker is ready to execute
-func (cb *CircuitBreaker) Ready() bool {
-	cb.mu.RLock()
-	defer cb.mu.RUnlock()
+// allow reports whether a call may go ahead. Once the timeout of an open breaker
+// has passed, it moves to half-open to let trial calls through.
+func (cb *CircuitBreaker) allow() bool {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
 
-	switch cb.state {
-	case Closed:
+	if cb.state != Open {
 		return true
-	case Open:
-		return time.Since(cb.lastFailure) >= cb.timeout
-	case HalfOpen:
-		return true
-	default:
+	}
+	if time.Since(cb.lastFailure) < cb.timeout {
 		return false
 	}
+	cb.setState(HalfOpen)
+	return true
 }
 
 // GetState returns the current state
@@ -108,88 +109,35 @@ func (cb *CircuitBreaker) recordResult(err error) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
-	oldState := cb.state
-
 	if err != nil {
-		cb.recordFailure()
-	} else {
-		cb.recordSuccess()
-	}
-
-	// Notify state change if needed
-	if cb.state != oldState && cb.onStateChange != nil {
-		cb.onStateChange(oldState, cb.state)
-	}
-}
-
-// recordFailure records a failure
-func (cb *CircuitBreaker) recordFailure() {
-	cb.lastFailure = time.Now()
-	cb.count++
-
-	switch cb.state {
-	case Closed:
-		if cb.count >= cb.failureThreshold {
-			cb.state = Open
+		cb.lastFailure = time.Now()
+		cb.count++
+		if cb.state == HalfOpen || cb.count >= cb.failureThreshold {
+			cb.setState(Open)
 		}
-	case HalfOpen:
-		cb.state = Open
-		cb.count = 1
+		return
 	}
-}
 
-// recordSuccess records a success
-func (cb *CircuitBreaker) recordSuccess() {
 	cb.lastSuccess = time.Now()
-	cb.count = 0
-
-	switch cb.state {
-	case HalfOpen:
-		cb.state = Closed
-	case Closed:
-		// Already closed, just reset count
+	if cb.state == Closed {
 		cb.count = 0
+		return
+	}
+	cb.count++
+	if cb.count >= cb.successThreshold {
+		cb.setState(Closed)
 	}
 }
 
-// ForceOpen forces the circuit breaker to open
-func (cb *CircuitBreaker) ForceOpen() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	oldState := cb.state
-	cb.state = Open
-	cb.lastFailure = time.Now()
-
-	if cb.onStateChange != nil {
-		cb.onStateChange(oldState, cb.state)
+// setState moves to a new state and starts counting afresh
+func (cb *CircuitBreaker) setState(state State) {
+	if cb.state == state {
+		return
 	}
-}
-
-// ForceClose forces the circuit breaker to close
-func (cb *CircuitBreaker) ForceClose() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
 	oldState := cb.state
-	cb.state = Closed
+	cb.state = state
 	cb.count = 0
-
 	if cb.onStateChange != nil {
-		cb.onStateChange(oldState, cb.state)
-	}
-}
-
-// GetStats returns circuit breaker statistics
-func (cb *CircuitBreaker) GetStats() map[string]interface{} {
-	cb.mu.RLock()
-	defer cb.mu.RUnlock()
-
-	return map[string]interface{}{
-		"state":         cb.state.String(),
-		"failure_count": cb.count,
-		"last_failure":  cb.lastFailure,
-		"last_success":  cb.lastSuccess,
-		"timeout":       cb.timeout,
+		cb.onStateChange(oldState, state)
 	}
 }

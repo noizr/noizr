@@ -23,11 +23,14 @@ type Config struct {
 	} `mapstructure:"redis"`
 
 	OpenAI struct {
-		APIKey       string  `mapstructure:"api_key" validate:"required"`
-		Model        string  `mapstructure:"model" validate:"required"`
-		Temperature  float32 `mapstructure:"temperature" validate:"min=0,max=2"`
-		MaxTokens    int     `mapstructure:"max_tokens" validate:"min=1,max=4000"`
-		SystemPrompt string  `mapstructure:"system_prompt"`
+		APIKey          string        `mapstructure:"api_key"`
+		BaseURL         string        `mapstructure:"base_url"`
+		Model           string        `mapstructure:"model" validate:"required"`
+		ReasoningEffort string        `mapstructure:"reasoning_effort"`
+		Temperature     float32       `mapstructure:"temperature" validate:"min=0,max=2"`
+		MaxTokens       int           `mapstructure:"max_tokens" validate:"min=1,max=128000"`
+		Timeout         time.Duration `mapstructure:"timeout" validate:"min=1s"`
+		SystemPrompt    string        `mapstructure:"system_prompt"`
 	} `mapstructure:"openai"`
 
 	Forwarder struct {
@@ -94,6 +97,11 @@ func LoadConfig(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("error reading config file: %v", err)
 	}
 
+	// The default model reasons; a model chosen by the user may not
+	if !v.InConfig("openai.model") {
+		v.SetDefault("openai.reasoning_effort", "low")
+	}
+
 	var config Config
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, fmt.Errorf("unable to decode config into struct: %v", err)
@@ -120,9 +128,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("redis.db", 0)
 
 	// OpenAI defaults
-	v.SetDefault("openai.model", "gpt-4")
+	v.SetDefault("openai.model", "gpt-6-luna")
 	v.SetDefault("openai.temperature", 0.1)
-	v.SetDefault("openai.max_tokens", 1024)
+	v.SetDefault("openai.max_tokens", 4096)
+	v.SetDefault("openai.timeout", "60s")
 
 	// Forwarder defaults
 	v.SetDefault("forwarder.enabled", false)
@@ -159,6 +168,9 @@ func overrideFromEnv(config *Config) {
 	if key := os.Getenv("NOIZR_OPENAI_API_KEY"); key != "" {
 		config.OpenAI.APIKey = key
 	}
+	if token := os.Getenv("NOIZR_FORWARDER_AUTH_TOKEN"); token != "" {
+		config.Forwarder.AuthToken = token
+	}
 	if level := os.Getenv("NOIZR_LOG_LEVEL"); level != "" {
 		config.Logging.Level = level
 	}
@@ -180,17 +192,17 @@ func validateConfig(config *Config) error {
 	}
 
 	// Validate OpenAI configuration
-	if config.OpenAI.APIKey == "" {
-		return fmt.Errorf("OpenAI API key is required")
-	}
 	if config.OpenAI.Model == "" {
 		return fmt.Errorf("OpenAI model is required")
 	}
 	if config.OpenAI.Temperature < 0 || config.OpenAI.Temperature > 2 {
 		return fmt.Errorf("OpenAI temperature must be between 0 and 2")
 	}
-	if config.OpenAI.MaxTokens < 1 || config.OpenAI.MaxTokens > 4000 {
-		return fmt.Errorf("OpenAI max tokens must be between 1 and 4000")
+	if config.OpenAI.MaxTokens < 1 || config.OpenAI.MaxTokens > 128000 {
+		return fmt.Errorf("OpenAI max tokens must be between 1 and 128000")
+	}
+	if config.OpenAI.Timeout < time.Second {
+		return fmt.Errorf("OpenAI timeout must be at least 1s")
 	}
 
 	// Validate forwarder configuration
@@ -198,8 +210,8 @@ func validateConfig(config *Config) error {
 		if config.Forwarder.URL == "" {
 			return fmt.Errorf("forwarder URL is required when enabled")
 		}
-		if _, err := url.Parse(config.Forwarder.URL); err != nil {
-			return fmt.Errorf("invalid forwarder URL: %v", err)
+		if u, err := url.Parse(config.Forwarder.URL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("invalid forwarder URL: %q", config.Forwarder.URL)
 		}
 		if config.Forwarder.RetryCount < 0 || config.Forwarder.RetryCount > 10 {
 			return fmt.Errorf("forwarder retry count must be between 0 and 10")

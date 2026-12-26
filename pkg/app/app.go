@@ -1,0 +1,73 @@
+// Package app holds the startup code shared by the Noizr services.
+package app
+
+import (
+	"flag"
+	"fmt"
+	"net/http"
+
+	"github.com/gorilla/mux"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"noizr/pkg/config"
+	"noizr/pkg/health"
+	"noizr/pkg/logger"
+	"noizr/pkg/store"
+	"noizr/pkg/version"
+)
+
+// Start parses the command line, loads the configuration, sets up logging and
+// connects to Redis. It exits the process when any of that fails.
+func Start(name string) (*config.Config, *store.RedisStore) {
+	configPath := flag.String("config", "", "Path to config file")
+	logLevel := flag.String("log-level", "", "Log level: debug, info, warn or error (default: logging.level from the config)")
+	port := flag.Int("port", 0, "HTTP port (default: server.port from the config)")
+	flag.Parse()
+
+	logger.Initialize(*logLevel)
+	log := logger.Logger
+
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
+	if *port != 0 {
+		cfg.Server.Port = *port
+	}
+	if *logLevel == "" {
+		*logLevel = cfg.Logging.Level
+	}
+	if err := logger.Configure(*logLevel, cfg.Logging.Format, cfg.Logging.OutputPath); err != nil {
+		log.Fatalf("Failed to set up logging: %v", err)
+	}
+	log.Infof("Starting %s: %s", name, version.String())
+
+	redisStore, err := store.NewRedisStore(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	if err != nil {
+		log.Fatalf("Failed to connect to Redis: %v", err)
+	}
+	log.Infof("Redis connected at %s", cfg.Redis.Address)
+
+	return cfg, redisStore
+}
+
+// NewRouter returns a router that serves the health and metrics endpoints
+func NewRouter(cfg *config.Config, checker *health.Checker) *mux.Router {
+	router := mux.NewRouter()
+	if cfg.Health.Enabled {
+		router.HandleFunc(cfg.Health.Path, checker.Handler).Methods("GET", "HEAD")
+	}
+	if cfg.Metrics.Enabled {
+		router.Handle(cfg.Metrics.Path, promhttp.Handler()).Methods("GET")
+	}
+	return router
+}
+
+// Serve listens on the configured port and exits the process when it cannot
+func Serve(cfg *config.Config, handler http.Handler) {
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	logger.Logger.Infof("Listening on port %d", cfg.Server.Port)
+	if err := http.ListenAndServe(addr, handler); err != nil {
+		logger.Logger.Fatalf("Server failed: %v", err)
+	}
+}

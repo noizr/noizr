@@ -2,292 +2,322 @@ package main
 
 import (
 	"context"
-	"flag"
+	"errors"
 	"fmt"
-	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
 	"noizr/pkg/ai"
 	"noizr/pkg/ai/openai"
+	"noizr/pkg/app"
+	"noizr/pkg/circuitbreaker"
 	"noizr/pkg/config"
+	"noizr/pkg/health"
 	"noizr/pkg/logger"
+	"noizr/pkg/metrics"
 	"noizr/pkg/models"
 	"noizr/pkg/store"
 )
 
-// Define a type to track workload events
+const (
+	pollInterval = time.Second
+	statInterval = 30 * time.Second
+	// maxBatchEvents limits how many events go into one AI request
+	maxBatchEvents = 100
+	// unforwardedKeep is how many enriched events are kept for later when the
+	// forwarder is disabled and nothing empties the queue
+	unforwardedKeep = 1000
+)
+
+// WorkloadEvents tracks the events collected for one workload
 type WorkloadEvents struct {
 	Events       []models.FalcoEvent
 	FirstEventAt time.Time
 	LastEventAt  time.Time
 }
 
-func main() {
-	configPath := flag.String("config", "", "Path to config file")
-	logLevel := flag.String("log-level", "info", "Log level (debug, info, warn, error)")
-	flag.Parse()
+// Processor groups events by workload, has them analyzed and queues the threats
+type Processor struct {
+	store     *store.RedisStore
+	ai        ai.Provider
+	breaker   *circuitbreaker.CircuitBreaker
+	cfg       *config.Config
+	workloads map[string]*WorkloadEvents
+}
 
-	// Initialize logger
-	logger.Initialize(*logLevel)
+func main() {
+	cfg, redisStore := app.Start("processor")
+	defer redisStore.Close()
 	log := logger.Logger
 
-	// Load configuration
-	cfg, err := config.LoadConfig(*configPath)
-	if err != nil {
-		log.Fatalf("Failed to load configuration: %v", err)
+	if cfg.OpenAI.APIKey == "" {
+		log.Fatal("OpenAI API key is required: set openai.api_key or NOIZR_OPENAI_API_KEY")
 	}
-
-	// Initialize Redis store
-	redisStore, err := store.NewRedisStore(
-		cfg.Redis.Address,
-		cfg.Redis.Password,
-		cfg.Redis.DB,
-	)
-	if err != nil {
-		log.Fatalf("Failed to connect to Redis: %v", err)
-	}
-	defer redisStore.Close()
-
-	// Initialize AI provider
-	aiProvider := openai.New(
-		cfg.OpenAI.APIKey,
-		cfg.OpenAI.Model,
-		cfg.OpenAI.Temperature,
-		cfg.OpenAI.MaxTokens,
-		cfg.OpenAI.SystemPrompt,
-		log,
-	)
+	aiProvider := openai.New(openai.Config{
+		APIKey:          cfg.OpenAI.APIKey,
+		BaseURL:         cfg.OpenAI.BaseURL,
+		Model:           cfg.OpenAI.Model,
+		ReasoningEffort: cfg.OpenAI.ReasoningEffort,
+		Temperature:     cfg.OpenAI.Temperature,
+		MaxTokens:       cfg.OpenAI.MaxTokens,
+		Timeout:         cfg.OpenAI.Timeout,
+		SystemPrompt:    cfg.OpenAI.SystemPrompt,
+	}, log)
 	defer aiProvider.Close()
 
-	// Create context that will be canceled on shutdown
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	breaker := circuitbreaker.New(cfg.CircuitBreaker.FailureThreshold, cfg.CircuitBreaker.Timeout, cfg.CircuitBreaker.SuccessThreshold)
+	breaker.OnStateChange(func(from, to circuitbreaker.State) {
+		log.Warnf("AI circuit breaker: %s -> %s", from, to)
+	})
 
-	// Set up signal handling for graceful shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	aiHealthy := func() bool { return breaker.GetState() == circuitbreaker.Closed }
+	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker(redisStore.Ping, aiHealthy)))
 
-	// Use our new collector instead of the ticker + processEvents approach
-	go collectAndProcessEvents(ctx, redisStore, aiProvider, cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	// Wait for shutdown signal
-	<-quit
-	log.Info("Shutting down processor...")
-	cancel()
+	p := &Processor{
+		store:     redisStore,
+		ai:        aiProvider,
+		breaker:   breaker,
+		cfg:       cfg,
+		workloads: make(map[string]*WorkloadEvents),
+	}
+	p.Run(ctx)
 	log.Info("Processor exiting")
 }
 
-func collectAndProcessEvents(ctx context.Context, store *store.RedisStore, ai ai.Provider, cfg *config.Config) {
+// Run collects and processes events until ctx is canceled. Events stay pending
+// in Redis until they are fully handled, so whatever is in progress when the
+// processor stops is picked up again by the next run.
+func (p *Processor) Run(ctx context.Context) {
 	log := logger.Logger
+	log.Infof("Starting event collection with correlation window: %v, idle threshold: %v",
+		p.correlationWindow(), p.idleThreshold())
 
-	// Map to track events by workload
-	workloads := make(map[string]*WorkloadEvents)
-	var workloadsMutex sync.Mutex
-
-	// Set up timeframes
-	correlationWindow := time.Duration(cfg.ProcessorSettings.CorrelationTimeframeMinutes) * time.Minute
-	idleThreshold := time.Duration(cfg.ProcessorSettings.IdleProcessingThresholdSeconds) * time.Second
-	if idleThreshold == 0 {
-		idleThreshold = 60 * time.Second // Default to 60 seconds if not configured
-	}
-
-	// Create a ticker for checking new events
-	checkInterval := 1 * time.Second // Check for new events every second
-	checkTicker := time.NewTicker(checkInterval)
-	defer checkTicker.Stop()
-
-	// Create a dedicated ticker JUST for checking idle workloads
-	// This runs constantly to check for idle workloads, regardless of new events
-	idleCheckInterval := 10 * time.Second
-	idleCheckTicker := time.NewTicker(idleCheckInterval)
-	defer idleCheckTicker.Stop()
-
-	// ---- NEW: run the idle checker in its own goroutine ----
-	go func() {
-		for {
-			select {
-			case <-idleCheckTicker.C:
-				checkAndProcessIdleWorkloads(
-					ctx, store, ai, cfg,
-					workloads, &workloadsMutex,
-					correlationWindow, idleThreshold,
-				)
-			case <-ctx.Done():
-				return
+	recovered := false
+	var lastStats time.Time
+	for ctx.Err() == nil {
+		var events []models.FalcoEvent
+		var err error
+		if recovered {
+			events, err = p.store.GetNewEvents(ctx, pollInterval)
+		} else {
+			events, err = p.store.GetUnfinishedEvents(ctx)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Errorf("Failed to retrieve events: %v", err)
+				metrics.RecordError("processor", "store")
+				sleep(ctx, pollInterval)
+			}
+			continue
+		}
+		if !recovered {
+			recovered = true
+			if len(events) > 0 {
+				log.Infof("Resuming %d unfinished events from an earlier run", len(events))
 			}
 		}
-	}()
 
-	// Create a diagnostic ticker to log workload status periodically
-	diagTicker := time.NewTicker(30 * time.Second)
-	defer diagTicker.Stop()
+		p.collect(events, time.Now())
+		p.processDue(ctx, time.Now())
 
-	log.Infof("Starting event collection with correlation window: %v, idle threshold: %v",
-		correlationWindow, idleThreshold)
-	log.Infof("Idle workload check running every %v", idleCheckInterval)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-
-		case <-checkTicker.C:
-			// Check for new events
-			events, err := store.GetNewEvents(ctx)
-			if err != nil {
-				log.Errorf("Failed to retrieve events: %v", err)
-				continue
-			}
-
-			if len(events) == 0 {
-				continue // No new events
-			}
-
-			// Acknowledge all events immediately
-			streamIDs := make([]string, 0, len(events))
-			for _, event := range events {
-				streamIDs = append(streamIDs, event.StreamID)
-			}
-
-			if err := store.AcknowledgeEvents(ctx, streamIDs); err != nil {
-				log.Errorf("Failed to acknowledge events: %v", err)
-			}
-
-			// Process events by workload
-			workloadsMutex.Lock()
-			for _, event := range events {
-				// Extract workload ID from event
-				workloadID := extractWorkloadID(event)
-
-				// If this is a new workload, initialize its tracking
-				if _, exists := workloads[workloadID]; !exists {
-					workloads[workloadID] = &WorkloadEvents{
-						Events:       []models.FalcoEvent{},
-						FirstEventAt: time.Now(),
-						LastEventAt:  time.Now(),
-					}
-					log.Infof("Starting collection for new workload: %s", workloadID)
-				}
-
-				// Add the event to the workload's collection
-				workloads[workloadID].Events = append(workloads[workloadID].Events, event)
-				workloads[workloadID].LastEventAt = time.Now()
-
-				log.Debugf("Added event to workload %s, now has %d events",
-					workloadID, len(workloads[workloadID].Events))
-			}
-			workloadsMutex.Unlock()
-
-		case <-diagTicker.C:
-			// Diagnostic logging
-			workloadsMutex.Lock()
-			now := time.Now()
-			if len(workloads) > 0 {
-				log.Infof("=== WORKLOAD STATUS REPORT ===")
-				for id, wl := range workloads {
-					idleTime := now.Sub(wl.LastEventAt).Round(time.Second)
-					totalTime := now.Sub(wl.FirstEventAt).Round(time.Second)
-					log.Infof("Workload %s: %d events, idle for %v, total time %v",
-						id, len(wl.Events), idleTime, totalTime)
-
-					// Add this to explicitly show when approaching idle threshold
-					if idleTime > (idleThreshold * 3 / 4) {
-						log.Infof("⚠️ Workload %s approaching idle threshold (%v/%v)",
-							id, idleTime, idleThreshold)
-					}
-				}
-				log.Infof("==============================")
-			}
-			workloadsMutex.Unlock()
+		if time.Since(lastStats) >= statInterval {
+			lastStats = time.Now()
+			p.reportStatus(ctx)
 		}
 	}
 }
 
-// Improve the idle check function with more explicit debugging
-func checkAndProcessIdleWorkloads(ctx context.Context,
-	store *store.RedisStore,
-	ai ai.Provider,
-	cfg *config.Config,
-	workloads map[string]*WorkloadEvents,
-	mutex *sync.Mutex,
-	correlationWindow time.Duration,
-	idleThreshold time.Duration) {
+func (p *Processor) correlationWindow() time.Duration {
+	return time.Duration(p.cfg.ProcessorSettings.CorrelationTimeframeMinutes) * time.Minute
+}
 
-	log := logger.Logger
-	now := time.Now()
+func (p *Processor) idleThreshold() time.Duration {
+	return time.Duration(p.cfg.ProcessorSettings.IdleProcessingThresholdSeconds) * time.Second
+}
 
-	mutex.Lock()
-	defer mutex.Unlock()
-
-	// Debug workload state on each check
-	for workloadID, workload := range workloads {
-		idleDuration := now.Sub(workload.LastEventAt)
-		totalDuration := now.Sub(workload.FirstEventAt)
-
-		// Always log idle status in debug mode for better visibility
-		log.Debugf(
-			"IDLE CHECK: Workload %s idle for %v (threshold: %v) | total %v | events: %d",
-			workloadID,
-			idleDuration.Round(time.Second),
-			idleThreshold,
-			totalDuration.Round(time.Second),
-			len(workload.Events),
-		)
-
-		// Explicitly check and log when approaching idle threshold
-		if idleDuration >= (idleThreshold*3/4) && idleDuration < idleThreshold {
-			log.Infof("⚠️ Workload %s approaching idle threshold (%v/%v)",
-				workloadID, idleDuration.Round(time.Second), idleThreshold)
+// collect adds events to their workloads
+func (p *Processor) collect(events []models.FalcoEvent, now time.Time) {
+	for _, event := range events {
+		id := extractWorkloadID(event)
+		workload, exists := p.workloads[id]
+		if !exists {
+			workload = &WorkloadEvents{FirstEventAt: now}
+			p.workloads[id] = workload
+			logger.Logger.Infof("Starting collection for new workload: %s", id)
 		}
+		workload.Events = append(workload.Events, event)
+		workload.LastEventAt = now
+	}
+}
 
-		// IMMEDIATE PROCESSING once idle threshold is reached
-		if idleDuration >= idleThreshold && len(workload.Events) > 0 {
-			log.Infof("🔔 IDLE THRESHOLD REACHED: Processing workload %s after %v idle with %d events",
-				workloadID, idleDuration.Round(time.Second), len(workload.Events))
+// processDue processes the workloads that went idle, reached the end of the
+// correlation window or filled a batch. Those that fail are kept for a retry.
+func (p *Processor) processDue(ctx context.Context, now time.Time) {
+	log := logger.Logger
 
-			// Create a copy of the events to process
-			eventsToProcess := make([]models.FalcoEvent, len(workload.Events))
-			copy(eventsToProcess, workload.Events)
-
-			// Remove this workload from tracking
-			delete(workloads, workloadID)
-
-			// Process immediately, not in a goroutine to ensure it happens
-			processEventBatch(ctx, store, ai, cfg, eventsToProcess)
+	for id, workload := range p.workloads {
+		idle := now.Sub(workload.LastEventAt)
+		total := now.Sub(workload.FirstEventAt)
+		log.Debugf("IDLE CHECK: Workload %s idle for %v (threshold: %v) | total %v | events: %d",
+			id, idle.Round(time.Second), p.idleThreshold(), total.Round(time.Second), len(workload.Events))
+		if idle < p.idleThreshold() && total < p.correlationWindow() && len(workload.Events) < maxBatchEvents {
 			continue
 		}
 
-		// Process if correlation window is reached
-		if totalDuration >= correlationWindow && len(workload.Events) > 0 {
-			log.Infof("🔄 WINDOW COMPLETE: Processing workload %s after %v total with %d events",
-				workloadID, totalDuration.Round(time.Second), len(workload.Events))
-
-			eventsToProcess := make([]models.FalcoEvent, len(workload.Events))
-			copy(eventsToProcess, workload.Events)
-			delete(workloads, workloadID)
-
-			// Process immediately, not in a goroutine
-			processEventBatch(ctx, store, ai, cfg, eventsToProcess)
+		batch := workload.Events
+		if len(batch) > maxBatchEvents {
+			batch = batch[:maxBatchEvents]
 		}
-	}
+		log.Infof("Processing workload %s: %d events, idle for %v, collected over %v",
+			id, len(batch), idle.Round(time.Second), total.Round(time.Second))
 
-	// Also perform cleanup of empty workloads
-	var toDelete []string
-	for workloadID, workload := range workloads {
+		err := p.processBatch(ctx, batch)
+		if errors.Is(err, circuitbreaker.ErrOpen) || ctx.Err() != nil {
+			return // nothing else would get through either
+		}
+		if err != nil {
+			log.Errorf("Failed to process workload %s, will retry: %v", id, err)
+			continue
+		}
+
+		workload.Events = workload.Events[len(batch):]
 		if len(workload.Events) == 0 {
-			toDelete = append(toDelete, workloadID)
+			delete(p.workloads, id)
 		}
-	}
-
-	for _, workloadID := range toDelete {
-		delete(workloads, workloadID)
 	}
 }
 
-// Improved extractWorkloadID to better handle test events
+// processBatch analyzes events, queues the result if it is a threat and then
+// acknowledges the events. On error the events are left unacknowledged.
+func (p *Processor) processBatch(ctx context.Context, events []models.FalcoEvent) error {
+	log := logger.Logger
+	start := time.Now()
+
+	enriched, err := p.analyze(ctx, events)
+	if err != nil {
+		return err
+	}
+
+	if enriched != nil {
+		var keep int64
+		if !p.cfg.Forwarder.Enabled {
+			keep = unforwardedKeep
+		}
+		if err := p.store.StoreProcessedEvent(ctx, *enriched, keep); err != nil {
+			metrics.RecordError("processor", "store")
+			return fmt.Errorf("store processed event: %w", err)
+		}
+		log.Infof("Stored processed event: %s (Severity: %s, Confidence: %.2f)",
+			enriched.ID, enriched.Severity, enriched.ConfidenceScore)
+		metrics.RecordEventProcessed(enriched.Severity, confidenceLevel(enriched.ConfidenceScore))
+
+		// If forwarder is not enabled, print the enriched event to standard output
+		if !p.cfg.Forwarder.Enabled {
+			prettyPrintEvent(enriched)
+		}
+	}
+
+	ids := make([]string, len(events))
+	for i, event := range events {
+		ids[i] = event.StreamID
+	}
+	if err := p.store.AcknowledgeEvents(ctx, ids); err != nil {
+		// The result is stored; a retry now would only duplicate it
+		log.Errorf("Failed to acknowledge events: %v", err)
+		metrics.RecordError("processor", "store")
+	}
+	metrics.RecordProcessingDuration("processor", time.Since(start).Seconds())
+	return nil
+}
+
+// analyze returns the enriched event to forward, or nil when there is none
+func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+	log := logger.Logger
+
+	var enriched *models.EnrichedEvent
+	var unanalyzable error
+	err := p.breaker.Execute(func() error {
+		var err error
+		enriched, err = p.ai.AnalyzeEvents(ctx, events)
+		if errors.Is(err, ai.ErrUnanalyzable) {
+			unanalyzable = err // specific to these events, not an outage
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		if !errors.Is(err, circuitbreaker.ErrOpen) {
+			metrics.RecordError("processor", "ai")
+		}
+		return nil, err
+	}
+
+	if unanalyzable != nil {
+		log.Errorf("Passing on %d events without AI analysis: %v", len(events), unanalyzable)
+		metrics.RecordError("processor", "unanalyzable")
+		return unanalyzedEvent(events), nil
+	}
+	if enriched == nil {
+		metrics.RecordEventProcessed("None", "benign")
+		return nil, nil
+	}
+	if enriched.ConfidenceScore < p.cfg.ProcessorSettings.MinConfidenceScore {
+		log.Infof("Skipping %s threat, confidence %.2f is below %.2f: %s", enriched.Severity,
+			enriched.ConfidenceScore, p.cfg.ProcessorSettings.MinConfidenceScore, enriched.Summary)
+		metrics.RecordEventProcessed(enriched.Severity, "below_minimum")
+		return nil, nil
+	}
+	return enriched, nil
+}
+
+// unanalyzedEvent wraps events the AI could not judge, so that they still reach
+// a person
+func unanalyzedEvent(events []models.FalcoEvent) *models.EnrichedEvent {
+	return &models.EnrichedEvent{
+		ID:             models.NewEventID(),
+		Summary:        fmt.Sprintf("AI analysis failed for %d events. First event: %s", len(events), events[0].Output),
+		Severity:       models.SeverityFromPriority(events),
+		Recommendation: "Review the original events manually. The severity comes from the Falco priority.",
+		OriginalEvents: events,
+		CreatedAt:      time.Now().UTC(),
+	}
+}
+
+func confidenceLevel(score float64) string {
+	switch {
+	case score >= 0.8:
+		return "high"
+	case score >= 0.5:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
+// reportStatus logs what is being collected and updates the queue metrics
+func (p *Processor) reportStatus(ctx context.Context) {
+	for id, workload := range p.workloads {
+		logger.Logger.Infof("Workload %s: %d events, idle for %v, total time %v", id, len(workload.Events),
+			time.Since(workload.LastEventAt).Round(time.Second), time.Since(workload.FirstEventAt).Round(time.Second))
+	}
+	if raw, enriched, err := p.store.QueueSizes(ctx); err == nil {
+		metrics.RecordQueueSize("raw", float64(raw))
+		metrics.RecordQueueSize("enriched", float64(enriched))
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// extractWorkloadID returns the key that groups related events
 func extractWorkloadID(event models.FalcoEvent) string {
 	// For each field, both try direct access and check OutputFields map
 
@@ -348,53 +378,7 @@ func truncateString(s string, maxLen int) string {
 	return s[:maxLen]
 }
 
-func processEventBatch(ctx context.Context, store *store.RedisStore, ai ai.Provider,
-	cfg *config.Config, events []models.FalcoEvent) {
-
-	log := logger.Logger
-
-	if len(events) == 0 {
-		return
-	}
-
-	log.Infof("Processing batch of %d events", len(events))
-
-	// Analyze events with AI
-	enrichedEvent, err := ai.AnalyzeEvents(ctx, events)
-	if err != nil {
-		log.Errorf("Failed to analyze events: %v", err)
-		return
-	}
-
-	// If the AI determined this wasn't a threat or confidence is too low, skip
-	if enrichedEvent == nil {
-		log.Debug("Events not classified as a threat, skipping")
-		return
-	}
-
-	if enrichedEvent.ConfidenceScore < cfg.ProcessorSettings.MinConfidenceScore {
-		log.Debugf("Confidence score too low: %f < %f",
-			enrichedEvent.ConfidenceScore,
-			cfg.ProcessorSettings.MinConfidenceScore)
-		return
-	}
-
-	// Store the enriched event
-	if err := store.StoreProcessedEvent(ctx, *enrichedEvent); err != nil {
-		log.Errorf("Failed to store processed event: %v", err)
-		return
-	}
-
-	log.Infof("Stored processed event: %s (Severity: %s, Confidence: %.2f)",
-		enrichedEvent.ID, enrichedEvent.Severity, enrichedEvent.ConfidenceScore)
-
-	// If forwarder is not enabled, print the enriched event to standard output
-	if !cfg.Forwarder.Enabled {
-		prettyPrintEvent(enrichedEvent)
-	}
-}
-
-// Add this new function to pretty print events
+// prettyPrintEvent prints an enriched event to standard output
 func prettyPrintEvent(event *models.EnrichedEvent) {
 	fmt.Println("\n=== PROCESSED SECURITY EVENT ===")
 	fmt.Printf("ID: %s\n", event.ID)

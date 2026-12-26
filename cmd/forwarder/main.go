@@ -1,144 +1,171 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
+	"noizr/pkg/app"
 	"noizr/pkg/config"
+	"noizr/pkg/health"
 	"noizr/pkg/logger"
+	"noizr/pkg/metrics"
 	"noizr/pkg/models"
 	"noizr/pkg/store"
 )
 
+// Forwarder delivers enriched events to the configured webhook
+type Forwarder struct {
+	store  *store.RedisStore
+	cfg    *config.Config
+	client *http.Client
+	// retryDelay is the wait before the first retry; it doubles each time
+	retryDelay time.Duration
+}
+
 func main() {
-	cfgFile := flag.String("config", "", "config file")
-	logLvl := flag.String("log-level", "info", "debug|info|warn|error")
-	flag.Parse()
-
-	logger.Initialize(*logLvl)
-	log := logger.Logger
-
-	cfg, err := config.LoadConfig(*cfgFile)
-	if err != nil {
-		log.Fatalf("config: %v", err)
-	}
-
-	redisStore, err := store.NewRedisStore(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
-	if err != nil {
-		log.Fatalf("redis: %v", err)
-	}
+	cfg, redisStore := app.Start("forwarder")
 	defer redisStore.Close()
+	log := logger.Logger
 
 	if !cfg.Forwarder.Enabled {
 		log.Info("forwarder disabled – exiting")
 		return
 	}
 
-	log.Infof("🚚 Forwarder up – webhook %s", cfg.Forwarder.URL)
+	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker(redisStore.Ping, nil)))
 
-	ctx := context.Background()
-	for {
-		raw, err := redisStore.PopEnrichedEvent(ctx, 5*time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	f := &Forwarder{
+		store:      redisStore,
+		cfg:        cfg,
+		client:     &http.Client{Timeout: 10 * time.Second},
+		retryDelay: time.Second,
+	}
+	log.Info("🚚 Forwarder up")
+	f.Run(ctx)
+	log.Info("Forwarder exiting")
+}
+
+// Run delivers events until ctx is canceled. An event leaves Redis only once the
+// webhook has accepted it, so a crash can repeat a delivery but not lose one.
+func (f *Forwarder) Run(ctx context.Context) {
+	log := logger.Logger
+
+	for ctx.Err() == nil {
+		err := f.store.RecoverForwarding(ctx)
+		if err == nil {
+			break
+		}
+		log.Errorf("Failed to recover undelivered events: %v", err)
+		sleep(ctx, time.Second)
+	}
+
+	for ctx.Err() == nil {
+		raw, err := f.store.PopEnrichedEvent(ctx, time.Second)
 		if err != nil {
-			log.Errorf("redis pop: %v", err)
-			time.Sleep(time.Second)
+			if ctx.Err() == nil {
+				log.Errorf("redis pop: %v", err)
+				metrics.RecordError("forwarder", "store")
+				sleep(ctx, time.Second)
+			}
 			continue
 		}
 		if raw == "" { // timeout – just loop
 			continue
 		}
-
-		var evt models.EnrichedEvent
-		if err := json.Unmarshal([]byte(raw), &evt); err != nil {
-			log.Errorf("bad event json: %v", err)
-			continue
-		}
-
-		if err := postEvent(cfg, raw); err != nil {
-			log.Errorf("post failed: %v", err)
-			// optional retry-push
-			_ = redisStore.StoreProcessedEvent(ctx, evt)
-			continue
-		}
-		log.Infof("forwarded event %s (severity %s)", evt.ID, evt.Severity)
+		f.handle(ctx, raw)
 	}
 }
 
-func postEvent(cfg *config.Config, body string) error {
-	req, err := http.NewRequest("POST", cfg.Forwarder.URL, bytes.NewBufferString(body))
+// handle delivers one event, or puts it back in the queue
+func (f *Forwarder) handle(ctx context.Context, raw string) {
+	log := logger.Logger
+
+	var evt models.EnrichedEvent
+	if err := json.Unmarshal([]byte(raw), &evt); err != nil {
+		log.Errorf("Discarding unreadable event: %v", err)
+		metrics.RecordError("forwarder", "bad_event")
+		f.finish(ctx, raw)
+		return
+	}
+
+	start := time.Now()
+	if err := f.deliver(ctx, evt.ID, raw); err != nil {
+		if ctx.Err() != nil {
+			return // recovered by the next run
+		}
+		log.Errorf("Failed to forward event %s, back in the queue: %v", evt.ID, err)
+		metrics.RecordEventForwarded("failure")
+		if err := f.store.RequeueEnrichedEvent(ctx, raw); err != nil {
+			log.Errorf("Failed to requeue event %s, it is retried after a restart: %v", evt.ID, err)
+		}
+		sleep(ctx, 10*f.retryDelay)
+		return
+	}
+	metrics.RecordEventForwarded("success")
+	metrics.RecordProcessingDuration("forwarder", time.Since(start).Seconds())
+	f.finish(ctx, raw)
+	log.Infof("forwarded event %s (severity %s)", evt.ID, evt.Severity)
+}
+
+func (f *Forwarder) finish(ctx context.Context, raw string) {
+	// Even during shutdown, so that a delivered event is not sent again
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := f.store.FinishForwarding(ctx, raw); err != nil {
+		logger.Logger.Errorf("Failed to remove a delivered event, it will be sent again: %v", err)
+	}
+}
+
+// deliver posts an event, retrying with exponential backoff
+func (f *Forwarder) deliver(ctx context.Context, id, body string) error {
+	delay := f.retryDelay
+	for attempt := 0; ; attempt++ {
+		err := f.post(ctx, body)
+		if err == nil || attempt >= f.cfg.Forwarder.RetryCount || ctx.Err() != nil {
+			return err
+		}
+		logger.Logger.Warnf("Delivery of event %s failed, retrying in %v: %v", id, delay, err)
+		sleep(ctx, delay)
+		delay *= 2
+	}
+}
+
+func (f *Forwarder) post(ctx context.Context, body string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.cfg.Forwarder.URL, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if tok := cfg.Forwarder.AuthToken; tok != "" {
+	if tok := f.cfg.Forwarder.AuthToken; tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("status %d – %s", resp.StatusCode, string(b))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("status %d – %s", resp.StatusCode, b)
 	}
 	return nil
 }
 
-// forwardEvent sends an event to the configured webhook with retries
-func forwardEvent(ctx context.Context, client *http.Client, event *models.EnrichedEvent, url, authToken string, retries int) error {
-	log := logger.Logger
-
-	// Marshal the event to JSON
-	eventJSON, err := json.Marshal(event)
-	if err != nil {
-		return err
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
 	}
-
-	// Prepare request
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(eventJSON))
-	if err != nil {
-		return err
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	if authToken != "" {
-		req.Header.Set("Authorization", "Bearer "+authToken)
-	}
-
-	// Try to send with retries
-	var lastErr error
-	for attempt := 0; attempt <= retries; attempt++ {
-		if attempt > 0 {
-			log.Debugf("Retry attempt %d for event %s", attempt, event.ID)
-			// Exponential backoff: 1s, 2s, 4s, etc.
-			time.Sleep(time.Duration(1<<uint(attempt-1)) * time.Second)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		defer resp.Body.Close()
-
-		// Check if the request was successful
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return nil
-		}
-
-		lastErr = fmt.Errorf("received HTTP status %d", resp.StatusCode)
-	}
-
-	return lastErr
 }
