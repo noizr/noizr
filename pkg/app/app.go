@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -15,6 +16,10 @@ import (
 	"noizr/pkg/store"
 	"noizr/pkg/version"
 )
+
+// redisWait stays below the time after which Kubernetes would restart a pod that
+// does not listen yet
+const redisWait = 25 * time.Second
 
 // Start parses the command line, loads the configuration, sets up logging and
 // connects to Redis. It exits the process when any of that fails.
@@ -42,13 +47,27 @@ func Start(name string) (*config.Config, *store.RedisStore) {
 	}
 	log.Infof("Starting %s: %s", name, version.String())
 
-	redisStore, err := store.NewRedisStore(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	redisStore, err := connectRedis(cfg)
 	if err != nil {
 		log.Fatalf("Failed to connect to Redis: %v", err)
 	}
 	log.Infof("Redis connected at %s", cfg.Redis.Address)
 
 	return cfg, redisStore
+}
+
+// connectRedis keeps trying for a while, since Redis often starts at the same
+// time as the services
+func connectRedis(cfg *config.Config) (*store.RedisStore, error) {
+	deadline := time.Now().Add(redisWait)
+	for {
+		redisStore, err := store.NewRedisStore(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+		if err == nil || time.Now().After(deadline) {
+			return redisStore, err
+		}
+		logger.Logger.Warnf("Waiting for Redis: %v", err)
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // NewRouter returns a router that serves the health and metrics endpoints

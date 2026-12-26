@@ -1,8 +1,8 @@
 {{- if .Values.monitoring.enabled }}
 apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
+kind: PodMonitor
 metadata:
-  name: {{ .Release.Name }}-receiver
+  name: {{ include "noizr.fullname" . }}
   labels:
     {{- include "noizr.labels" . | nindent 4 }}
     {{- if .Values.monitoring.additionalLabels }}
@@ -11,8 +11,8 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app: {{ .Values.receiver.name }}
-  endpoints:
+      {{- include "noizr.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
   - port: http
     path: {{ .Values.metrics.path }}
     interval: {{ .Values.monitoring.scrapeInterval | default "30s" }}

@@ -42,6 +42,7 @@ func NewRedisStore(address, password string, db int) (*RedisStore, error) {
 	defer cancel()
 
 	if err := client.Ping(ctx).Err(); err != nil {
+		client.Close()
 		return nil, err
 	}
 
@@ -50,6 +51,7 @@ func NewRedisStore(address, password string, db int) (*RedisStore, error) {
 	err := client.XGroupCreateMkStream(ctx, rawEventsStream, processorGroup, "0").Err()
 	if err != nil && !strings.Contains(err.Error(), "BUSYGROUP") {
 		// BUSYGROUP means the group already exists, which is fine
+		client.Close()
 		return nil, fmt.Errorf("failed to create consumer group: %w", err)
 	}
 

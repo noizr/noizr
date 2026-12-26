@@ -8,9 +8,14 @@ PROCESSOR := $(BINARY_DIR)/processor
 FORWARDER := $(BINARY_DIR)/forwarder
 GO_FILES := $(shell find . -type f -name '*.go' -not -path "./vendor/*")
 DOCKER_TAG := latest
-DOCKER_REPO := ghcr.io/noizr/noizr
+DOCKER_REPO := ghcr.io/noizr
+COMPONENTS := receiver processor forwarder
 # Target platforms for the container image
 DOCKER_PLATFORMS := linux/amd64,linux/arm64
+DOCKER_BUILD_ARGS = -f deployments/docker/Dockerfile \
+	--build-arg VERSION=$(shell git describe --tags --always --dirty) \
+	--build-arg COMMIT=$(shell git rev-parse HEAD) \
+	--build-arg DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # Default goal
 .PHONY: all
@@ -25,15 +30,15 @@ $(BINARY_DIR):
 build: $(BINARY_DIR) $(RECEIVER) $(PROCESSOR) $(FORWARDER)
 
 # Build receiver
-$(RECEIVER):
+$(RECEIVER): $(GO_FILES)
 	go build -o $(RECEIVER) ./cmd/receiver
 
 # Build processor
-$(PROCESSOR):
+$(PROCESSOR): $(GO_FILES)
 	go build -o $(PROCESSOR) ./cmd/processor
 
 # Build forwarder
-$(FORWARDER):
+$(FORWARDER): $(GO_FILES)
 	go build -o $(FORWARDER) ./cmd/forwarder
 
 # Run all tests
@@ -81,22 +86,22 @@ docker-init:
 	@docker buildx ls | grep -q noizr-builder || \
 	    docker buildx create --name noizr-builder --use
 
-# Build Docker image
+# Build the Docker images for this machine
 .PHONY: docker-build
-docker-build: docker-init
-	docker buildx build \
-		--platform $(DOCKER_PLATFORMS) \
-		--build-arg VERSION=$(shell git describe --tags --always --dirty) \
-		--build-arg COMMIT=$(shell git rev-parse HEAD) \
-		--build-arg DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ) \
-		-t $(DOCKER_REPO):$(DOCKER_TAG) \
-		-f deployments/docker/Dockerfile \
-		--push .
+docker-build:
+	for component in $(COMPONENTS); do \
+		docker build $(DOCKER_BUILD_ARGS) --target $$component \
+			-t $(DOCKER_REPO)/noizr-$$component:$(DOCKER_TAG) . || exit 1; \
+	done
 
-# Push Docker image
+# Build the Docker images for all platforms and push them
 .PHONY: docker-push
-docker-push: docker-build
-	@echo "Image $(DOCKER_REPO):$(DOCKER_TAG) pushed with platforms ($(DOCKER_PLATFORMS))"
+docker-push: docker-init
+	for component in $(COMPONENTS); do \
+		docker buildx build $(DOCKER_BUILD_ARGS) --target $$component \
+			--platform $(DOCKER_PLATFORMS) \
+			-t $(DOCKER_REPO)/noizr-$$component:$(DOCKER_TAG) --push . || exit 1; \
+	done
 
 # Development environment with Redis
 .PHONY: dev-env
@@ -113,17 +118,17 @@ dev-env-stop:
 # Run receiver in development mode
 .PHONY: run-receiver
 run-receiver:
-	go run cmd/receiver/main.go --config ./config-example.yaml --log-level debug
+	go run ./cmd/receiver --config ./config-example.yaml --log-level debug
 
 # Run processor in development mode
 .PHONY: run-processor
 run-processor:
-	go run cmd/processor/main.go --config ./config-example.yaml --log-level debug
+	go run ./cmd/processor --port 8081 --config ./config-example.yaml --log-level debug
 
 # Run forwarder in development mode
 .PHONY: run-forwarder
 run-forwarder:
-	go run cmd/forwarder/main.go --config ./config-example.yaml --log-level debug
+	go run ./cmd/forwarder --port 8082 --config ./config-example.yaml --log-level debug
 
 # Install dependencies
 .PHONY: deps
@@ -131,16 +136,11 @@ deps:
 	go mod download
 	go mod tidy
 
-# Generate Helm values file
-.PHONY: helm-values
-helm-values:
-	cp deployments/helm/values-example.yaml deployments/helm/my-values.yaml
-	@echo "Custom values file created at deployments/helm/my-values.yaml"
-
-# Install Helm chart in development mode
+# Install Helm chart. Put your settings, such as the OpenAI key, in values-custom.yaml
 .PHONY: helm-install-dev
 helm-install-dev:
-	helm install noizr ./deployments/helm -f deployments/helm/values-example.yaml
+	helm dependency update ./deployments/helm
+	helm upgrade --install noizr ./deployments/helm -f values-custom.yaml
 
 # Help documentation
 .PHONY: help
@@ -156,16 +156,15 @@ help:
 	@echo "  make lint           Run linting checks"
 	@echo "  make fmt            Format code"
 	@echo "  make clean          Clean build artifacts"
-	@echo "  make docker-build   Build & push multi-arch image ($(DOCKER_PLATFORMS))"
-	@echo "  make docker-push    Same as docker-build (kept for compatibility)"
+	@echo "  make docker-build   Build the Docker images for this machine"
+	@echo "  make docker-push    Build and push the images ($(DOCKER_PLATFORMS))"
 	@echo "  make dev-env        Start development environment (Redis)"
 	@echo "  make dev-env-stop   Stop development environment"
 	@echo "  make run-receiver   Run receiver in development mode"
 	@echo "  make run-processor  Run processor in development mode"
 	@echo "  make run-forwarder  Run forwarder in development mode"
 	@echo "  make deps           Install dependencies"
-	@echo "  make helm-values    Generate custom Helm values file"
-	@echo "  make helm-install-dev Install Helm chart with example values"
+	@echo "  make helm-install-dev Install Helm chart with values-custom.yaml"
 	@echo "  make help           Show this help message"
 
 # Clean build artifacts and rebuild from scratch
@@ -176,4 +175,5 @@ clean-build:
 	@go mod tidy
 	@go build -o bin/receiver ./cmd/receiver
 	@go build -o bin/processor ./cmd/processor
-	@echo "Build complete." 
+	@go build -o bin/forwarder ./cmd/forwarder
+	@echo "Build complete."

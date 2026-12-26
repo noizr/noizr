@@ -1,85 +1,34 @@
-# Build stage - use pre-built binaries from GitHub Actions
-FROM alpine:3.18 AS builder
+# Builds one image per component. Pick one with --target:
+#   docker build -f deployments/docker/Dockerfile --target receiver -t noizr-receiver .
 
-# Install necessary tools
-RUN apk add --no-cache ca-certificates
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY pkg ./pkg
 
+ARG TARGETOS TARGETARCH
+ARG VERSION=dev COMMIT=unknown DATE=unknown
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    -ldflags="-s -w -X noizr/pkg/version.Version=$VERSION -X noizr/pkg/version.Commit=$COMMIT -X noizr/pkg/version.Date=$DATE" \
+    -o /out/ ./cmd/...
+
+# Runs as a non-root user and holds only CA certificates and time zones.
+# There is no shell, so health checks are left to Kubernetes.
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+LABEL org.opencontainers.image.source="https://github.com/noizr/noizr"
 WORKDIR /app
-
-# Copy pre-built binaries (these will be provided by the workflow)
-COPY noizr-receiver-linux-* /app/receiver
-COPY noizr-processor-linux-* /app/processor  
-COPY noizr-forwarder-linux-* /app/forwarder
-
-# Make binaries executable
-RUN chmod +x /app/receiver /app/processor /app/forwarder
-
-# Runtime base stage
-FROM alpine:3.18 AS runtime-base
-
-# Install runtime dependencies
-RUN apk --no-cache add \
-    ca-certificates \
-    tzdata \
-    && rm -rf /var/cache/apk/*
-
-# Create non-root user
-RUN addgroup -g 1000 noizr && \
-    adduser -D -s /bin/sh -u 1000 -G noizr noizr
-
-# Create necessary directories
-RUN mkdir -p /app/config /app/logs && \
-    chown -R noizr:noizr /app
-
-WORKDIR /app
-
-# Switch to non-root user
-USER noizr
-
-# Receiver target
-FROM runtime-base AS receiver
-
-# Copy the receiver binary
-COPY --from=builder --chown=noizr:noizr /app/receiver /app/
-
-# Expose port
 EXPOSE 8080
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
-
-# Default command
+FROM runtime AS receiver
+COPY --from=builder /out/receiver /app/receiver
 CMD ["./receiver"]
 
-# Processor target
-FROM runtime-base AS processor
-
-# Copy the processor binary
-COPY --from=builder --chown=noizr:noizr /app/processor /app/
-
-# Expose port
-EXPOSE 8080
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
-
-# Default command
+FROM runtime AS processor
+COPY --from=builder /out/processor /app/processor
 CMD ["./processor"]
 
-# Forwarder target
-FROM runtime-base AS forwarder
-
-# Copy the forwarder binary
-COPY --from=builder --chown=noizr:noizr /app/forwarder /app/
-
-# Expose port
-EXPOSE 8080
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
-
-# Default command
-CMD ["./forwarder"] 
+FROM runtime AS forwarder
+COPY --from=builder /out/forwarder /app/forwarder
+CMD ["./forwarder"]

@@ -1,6 +1,6 @@
 dependencies:
 - name: redis
-  repository: https://charts.bitnami.com/bitnami
+  repository: oci://registry-1.docker.io/bitnamicharts
   version: 22.0.7
-digest: sha256:62f727993784935df9e23dbbb466227b825dfd108026160bb23b81179b0f5270
-generated: "2025-09-30T14:29:21.463089-04:00"
+digest: sha256:c6915192702b26232babff3e2b27c08ef90b4c6fa2eb91856f68efa70ad53b41
+generated: "2026-12-26T13:58:19.450652864Z"

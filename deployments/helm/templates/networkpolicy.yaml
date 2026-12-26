@@ -16,7 +16,7 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: {{ .Release.Namespace }}
+          kubernetes.io/metadata.name: {{ .Release.Namespace }}
     ports:
     - protocol: TCP
       port: {{ .Values.config.server.port }}
@@ -27,16 +27,15 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          name: {{ .Release.Namespace }}
+          kubernetes.io/metadata.name: {{ .Release.Namespace }}
     ports:
     - protocol: TCP
       port: 6379
-  - to: []
-    ports:
+  - ports:
+    - protocol: UDP
+      port: 53
     - protocol: TCP
-      port: 443
-    - protocol: TCP
-      port: 80
+      port: 53
   {{- if .Values.networkPolicy.egressRules }}
   {{- toYaml .Values.networkPolicy.egressRules | nindent 2 }}
   {{- end }}

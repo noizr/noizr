@@ -172,9 +172,6 @@ func (p *Processor) processDue(ctx context.Context, now time.Time) {
 		if len(batch) > maxBatchEvents {
 			batch = batch[:maxBatchEvents]
 		}
-		log.Infof("Processing workload %s: %d events, idle for %v, collected over %v",
-			id, len(batch), idle.Round(time.Second), total.Round(time.Second))
-
 		err := p.processBatch(ctx, batch)
 		if errors.Is(err, circuitbreaker.ErrOpen) || ctx.Err() != nil {
 			return // nothing else would get through either
@@ -184,6 +181,8 @@ func (p *Processor) processDue(ctx context.Context, now time.Time) {
 			continue
 		}
 
+		log.Infof("Processed workload %s: %d events, idle for %v, collected over %v",
+			id, len(batch), idle.Round(time.Second), total.Round(time.Second))
 		workload.Events = workload.Events[len(batch):]
 		if len(workload.Events) == 0 {
 			delete(p.workloads, id)

@@ -1,3 +1,36 @@
+# Noizr v1.1.1 - v1.1.0, working
+
+v1.1.0 could not be deployed from its Helm chart, and several features in its notes were not connected to the code. This release makes them work.
+
+## Alerts
+
+- **Real AI verdicts**: whether it is a threat, its severity, confidence and recommendation come from the model. Before, confidence was always 0.85, so nothing was filtered.
+- **No lost alerts**: events stay in Redis until they are handled. Before, an OpenAI error or a restart lost them.
+- **Unanalyzable events are passed on** with a severity from the Falco priority, instead of being dropped.
+- **The forwarder retries** as `retry_count` says and removes an event only after the webhook accepted it. A webhook can receive an event twice.
+- **New default model** `gpt-6-luna`. OpenAI shut down `gpt-4`, the previous default, on October 23, 2026.
+- **The circuit breaker is connected** to the AI calls and closes again after an outage.
+- **New settings**: `openai.base_url`, `openai.reasoning_effort` and `openai.timeout`.
+
+## Deployment
+
+- **Images** are named `ghcr.io/noizr/noizr-receiver`, `-processor` and `-forwarder`, as the chart expects. They are built from source for amd64 and arm64.
+- **Health and metrics** are served by all three components. Before, Kubernetes kept restarting the processor and forwarder.
+- **The forwarder is deployed only when enabled**. Before, it exited at once and restarted forever.
+- **Any release name, an external Redis and an existing OpenAI secret** work with the chart.
+- **The webhook token** is no longer written to the ConfigMap.
+- **Redis** uses chart 22.0.7 with the `bitnamilegacy` images, which no longer get updates.
+
+## Before you upgrade
+
+- If your config sets `model: gpt-4`, change it. For a model without reasoning, set `reasoning_effort` to `""`.
+- In the chart, forwarder and processor settings belong under `forwarder` and `processor`. The copies under `config` never had an effect and are gone, as are the unused `ingress` and `serviceAccount` values.
+- `imagePullSecrets` is read from `global.imagePullSecrets`.
+- `monitoring.enabled` now creates a PodMonitor for all components instead of a ServiceMonitor for the receiver.
+- The container images have no shell. The processor always runs as a single replica.
+
+---
+
 # Noizr v1.1.0 - Enhanced Production Features
 
 ## 🎉 Overview
@@ -192,4 +225,4 @@ This release includes contributions from the Noizr development team with focus o
 
 ---
 
-**Noizr v1.1.0** enhances the existing functionality with production-ready features while maintaining full backward compatibility. This release makes Noizr suitable for enterprise environments without requiring any changes to existing deployments. 
+**Noizr v1.1.0** enhances the existing functionality with production-ready features while maintaining full backward compatibility. This release makes Noizr suitable for enterprise environments without requiring any changes to existing deployments.
