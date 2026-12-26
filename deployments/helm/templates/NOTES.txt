@@ -1,0 +1,15 @@
+{{- if .Values.console.enabled }}
+Open the console:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-console 8080:{{ .Values.console.service.port }}
+  http://localhost:8080
+
+Sign in as "admin" with the password from:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "noizr.credentialsSecretName" . }} -o jsonpath='{.data.admin-password}' | base64 -d
+{{ end }}
+{{- if not .Values.agent.falco.create }}
+Let Falco send its alerts to this URL. The token is in the same secret, as cluster-token:
+
+  http://{{ .Values.receiver.clusterName }}:<token>@{{ .Release.Name }}-receiver.{{ .Release.Namespace }}:{{ .Values.receiver.service.port }}/api/events/falco
+{{- end }}

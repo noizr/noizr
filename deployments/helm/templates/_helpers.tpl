@@ -72,6 +72,10 @@ Redis address: config.redis.address, or the bundled Redis
 {{- printf "%s-forwarder" .Release.Name -}}
 {{- end -}}
 
+{{- define "noizr.credentialsSecretName" -}}
+{{- .Values.credentials.existingSecret | default (printf "%s-credentials" .Release.Name) -}}
+{{- end -}}
+
 {{- define "noizr.externalRedisSecretName" -}}
 {{- printf "%s-external-redis" .Release.Name -}}
 {{- end -}}

@@ -2,5 +2,8 @@ dependencies:
 - name: redis
   repository: oci://registry-1.docker.io/bitnamicharts
   version: 22.0.7
-digest: sha256:c6915192702b26232babff3e2b27c08ef90b4c6fa2eb91856f68efa70ad53b41
-generated: "2026-12-26T13:58:19.450652864Z"
+- name: noizr-agent
+  repository: file://../helm-agent
+  version: 1.2.0
+digest: sha256:970e1a9e648722bad25c96591858ecaf6008aa4ca63a4dc9981c8f356c642e3e
+generated: "2026-12-26T17:12:16.05112183Z"

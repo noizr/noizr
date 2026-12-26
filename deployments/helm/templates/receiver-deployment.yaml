@@ -22,6 +22,7 @@ spec:
         app: {{ .Values.receiver.name }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/credentials: {{ .Values.credentials | toJson | sha256sum }}
         prometheus.io/scrape: "{{ .Values.metrics.enabled }}"
         prometheus.io/port: "{{ .Values.config.server.port }}"
         prometheus.io/path: "{{ .Values.metrics.path }}"
@@ -55,6 +56,11 @@ spec:
         {{- with include "noizr.redisPasswordEnv" . }}
         {{- . | nindent 8 }}
         {{- end }}
+        - name: NOIZR_LOCAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "noizr.credentialsSecretName" . }}
+              key: cluster-token
         {{- if .Values.receiver.env }}
         {{- toYaml .Values.receiver.env | nindent 8 }}
         {{- end }}

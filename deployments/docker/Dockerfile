@@ -32,3 +32,11 @@ CMD ["./processor"]
 FROM runtime AS forwarder
 COPY --from=builder /out/forwarder /app/forwarder
 CMD ["./forwarder"]
+
+FROM runtime AS console
+COPY --from=builder /out/console /app/console
+CMD ["./console"]
+
+FROM runtime AS agent
+COPY --from=builder /out/agent /app/agent
+CMD ["./agent"]

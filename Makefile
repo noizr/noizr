@@ -6,10 +6,13 @@ BINARY_DIR := bin
 RECEIVER := $(BINARY_DIR)/receiver
 PROCESSOR := $(BINARY_DIR)/processor
 FORWARDER := $(BINARY_DIR)/forwarder
+CONSOLE := $(BINARY_DIR)/console
+AGENT := $(BINARY_DIR)/agent
 GO_FILES := $(shell find . -type f -name '*.go' -not -path "./vendor/*")
+WEB_FILES := $(wildcard cmd/console/web/*)
 DOCKER_TAG := latest
 DOCKER_REPO := ghcr.io/noizr
-COMPONENTS := receiver processor forwarder
+COMPONENTS := receiver processor forwarder console agent
 # Target platforms for the container image
 DOCKER_PLATFORMS := linux/amd64,linux/arm64
 DOCKER_BUILD_ARGS = -f deployments/docker/Dockerfile \
@@ -27,7 +30,7 @@ $(BINARY_DIR):
 
 # Build all components
 .PHONY: build
-build: $(BINARY_DIR) $(RECEIVER) $(PROCESSOR) $(FORWARDER)
+build: $(BINARY_DIR) $(RECEIVER) $(PROCESSOR) $(FORWARDER) $(CONSOLE) $(AGENT)
 
 # Build receiver
 $(RECEIVER): $(GO_FILES)
@@ -40,6 +43,14 @@ $(PROCESSOR): $(GO_FILES)
 # Build forwarder
 $(FORWARDER): $(GO_FILES)
 	go build -o $(FORWARDER) ./cmd/forwarder
+
+# Build console
+$(CONSOLE): $(GO_FILES) $(WEB_FILES)
+	go build -o $(CONSOLE) ./cmd/console
+
+# Build agent
+$(AGENT): $(GO_FILES)
+	go build -o $(AGENT) ./cmd/agent
 
 # Run all tests
 .PHONY: test
@@ -130,6 +141,11 @@ run-processor:
 run-forwarder:
 	go run ./cmd/forwarder --port 8082 --config ./config-example.yaml --log-level debug
 
+# Run console in development mode, on http://localhost:8083
+.PHONY: run-console
+run-console:
+	go run ./cmd/console --port 8083 --config ./config-example.yaml --log-level debug
+
 # Install dependencies
 .PHONY: deps
 deps:
@@ -163,6 +179,7 @@ help:
 	@echo "  make run-receiver   Run receiver in development mode"
 	@echo "  make run-processor  Run processor in development mode"
 	@echo "  make run-forwarder  Run forwarder in development mode"
+	@echo "  make run-console    Run console in development mode"
 	@echo "  make deps           Install dependencies"
 	@echo "  make helm-install-dev Install Helm chart with values-custom.yaml"
 	@echo "  make help           Show this help message"
@@ -176,4 +193,6 @@ clean-build:
 	@go build -o bin/receiver ./cmd/receiver
 	@go build -o bin/processor ./cmd/processor
 	@go build -o bin/forwarder ./cmd/forwarder
+	@go build -o bin/console ./cmd/console
+	@go build -o bin/agent ./cmd/agent
 	@echo "Build complete."

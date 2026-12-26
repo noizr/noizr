@@ -4,6 +4,32 @@
 server:
   port: 8080
 
+# Who may send events. Falco's http_output.url then is
+# http://local:dev-token@localhost:8080/api/events/falco
+receiver:
+  local_cluster: "local"      # Name of the cluster noizr runs in
+  local_token: "dev-token"    # Better set as NOIZR_LOCAL_TOKEN
+  allow_anonymous: false
+
+# Web console
+console:
+  users:                      # Lower-case names. NOIZR_CONSOLE_ADMIN_PASSWORD sets "admin"
+    admin: "admin"
+  session_hours: 12
+  secure_cookies: false       # Set to true when the console is served over HTTPS
+
+# Only for the agent, which reports on Falco and applies rule exceptions
+agent:
+  server_url: "http://localhost:8080"  # Address of the receiver
+  cluster: "local"
+  token: "dev-token"                   # Better set as NOIZR_AGENT_TOKEN
+  interval: "30s"
+
+# Alerts shown in the console
+history:
+  max_alerts: 5000
+  retention_days: 30
+
 # Redis configuration
 redis:
   address: "localhost:6379"
@@ -38,6 +64,7 @@ processor_settings:
   correlation_timeframe_minutes: 5
   min_confidence_score: 0.7
   idle_processing_threshold_seconds: 60  # Process early if no new events for 60 seconds
+  repeat_window_minutes: 60  # Count repeats of analyzed events instead of analyzing them again. 0 turns it off
 
 # Metrics configuration
 metrics:

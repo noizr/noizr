@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "noizr-agent.name" . }}
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "noizr-agent.name" . }}
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+rules:
+# Falco pods, for the state of each node
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["list"]
+- apiGroups: ["instance.falcosecurity.dev"]
+  resources: ["falcos"]
+  verbs: ["list"]
+- apiGroups: ["artifact.falcosecurity.dev"]
+  resources: ["rulesfiles", "plugins", "configs"]
+  verbs: ["list"]
+# The only thing the agent writes. The name cannot limit "create".
+- apiGroups: ["artifact.falcosecurity.dev"]
+  resources: ["rulesfiles"]
+  verbs: ["create"]
+- apiGroups: ["artifact.falcosecurity.dev"]
+  resources: ["rulesfiles"]
+  resourceNames: ["noizr-tuning"]
+  verbs: ["patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "noizr-agent.name" . }}
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ include "noizr-agent.name" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "noizr-agent.name" . }}
+  namespace: {{ .Release.Namespace }}

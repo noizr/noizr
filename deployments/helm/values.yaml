@@ -21,9 +21,27 @@ logging:
   format: "json"
   output_path: ""
 
+# Generated on the first install if empty. "helm template" and tools based on it
+# cannot see the installed values and would generate new ones each time, so set
+# them or existingSecret there.
+credentials:
+  clusterToken: ""    # For the Falco and agent of this cluster
+  adminPassword: ""   # For "admin" in the console
+  existingSecret: ""  # Name of a secret with the keys "cluster-token" and "admin-password"
+
 # Receiver configuration
 receiver:
   name: noizr-receiver
+  clusterName: local     # How this cluster is called in the console
+  allowAnonymous: false  # Accept events without a token, as from this cluster
+  # Needed when other clusters send their alerts here. Use TLS: the clusters send
+  # their token with every request.
+  ingress:
+    enabled: false
+    className: ""
+    host: "noizr-receiver.example.com"
+    tlsSecretName: ""
+    annotations: {}
   replicaCount: 1
   image:
     repository: ghcr.io/noizr/noizr-receiver
@@ -72,6 +90,7 @@ processor:
   correlationTimeframeMinutes: 5
   minConfidenceScore: 0.7
   idleProcessingThresholdSeconds: 60
+  repeatWindowMinutes: 60  # Count repeats of analyzed events instead of analyzing them again
   # Additional environment variables
   env: []
   # Node selector for pod placement
@@ -116,6 +135,61 @@ forwarder:
   volumeMounts: []
   # Additional volumes
   volumes: []
+
+# Web console: alerts, rule exceptions and the state of Falco
+console:
+  enabled: true
+  name: noizr-console
+  replicaCount: 1
+  image:
+    repository: ghcr.io/noizr/noizr-console
+    tag: ""  # Defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  sessionHours: 12
+  secureCookies: false  # Set to true when the console is served over HTTPS
+  history:
+    maxAlerts: 5000
+    retentionDays: 30
+  ingress:
+    enabled: false
+    className: ""
+    host: "noizr.example.com"
+    tlsSecretName: ""
+    annotations: {}
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  # Additional environment variables
+  env: []
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
+  # Additional volume mounts
+  volumeMounts: []
+  # Additional volumes
+  volumes: []
+
+# Agent for this cluster. All values are in ../helm-agent/values.yaml. Install that
+# chart in every further cluster.
+agent:
+  enabled: true
+  server:
+    url: "http://{{ .Release.Name }}-receiver.{{ .Release.Namespace }}:8080"
+  cluster: local  # Has to be receiver.clusterName
+  existingSecret: "{{ .Release.Name }}-credentials"  # Or credentials.existingSecret
+  existingSecretKey: cluster-token
+  falco:
+    create: false  # Installs Falco too. The Falco operator has to be there first
 
 # Redis configuration
 redis:

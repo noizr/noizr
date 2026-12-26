@@ -58,6 +58,12 @@ jobs:
           - os: linux
             arch: amd64
             binary: forwarder
+          - os: linux
+            arch: amd64
+            binary: console
+          - os: linux
+            arch: amd64
+            binary: agent
 
     steps:
       - name: Checkout code
@@ -88,7 +94,7 @@ jobs:
     needs: test
     strategy:
       matrix:
-        component: [receiver, processor, forwarder]
+        component: [receiver, processor, forwarder, console, agent]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -126,4 +132,8 @@ jobs:
           cd deployments/helm
           helm dependency update
           helm lint . --set config.openai.api_key=ci
-          helm template . --set config.openai.api_key=ci --set forwarder.enabled=true
+          helm template . --set config.openai.api_key=ci --set forwarder.enabled=true \
+            --set console.ingress.enabled=true --set receiver.ingress.enabled=true
+          cd ../helm-agent
+          helm lint . --set server.url=https://ci --set cluster=ci --set token=ci
+          helm template . --set server.url=https://ci --set cluster=ci --set token=ci --set falco.create=true

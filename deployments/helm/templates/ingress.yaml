@@ -1,0 +1,38 @@
+{{- range $component := list "receiver" "console" }}
+{{- $values := index $.Values $component }}
+{{- if and $values.ingress.enabled (or (eq $component "receiver") $.Values.console.enabled) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "noizr.labels" $ | nindent 4 }}
+  {{- with $values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $values.ingress.tlsSecretName }}
+  tls:
+  - secretName: {{ . }}
+    hosts:
+    - {{ $values.ingress.host | quote }}
+  {{- end }}
+  rules:
+  - host: {{ $values.ingress.host | quote }}
+    http:
+      paths:
+      {{- /* Metrics and health of the receiver stay inside the cluster */}}
+      - path: {{ eq $component "receiver" | ternary "/api" "/" }}
+        pathType: Prefix
+        backend:
+          service:
+            name: {{ $.Release.Name }}-{{ $component }}
+            port:
+              name: http
+{{- end }}
+{{- end }}

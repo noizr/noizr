@@ -2,11 +2,16 @@ apiVersion: v2
 name: noizr
 description: Noizr – Universal SOC AI Plugin
 type: application
-version: 1.1.1
-appVersion: "v1.1.1"  # Also the default image tag
+version: 1.2.0
+appVersion: "v1.2.0"  # Also the default image tag
 
 dependencies:
   - name: redis
     repository: oci://registry-1.docker.io/bitnamicharts
     version: 22.0.7
     condition: redis.enabled
+  - name: noizr-agent
+    alias: agent
+    repository: file://../helm-agent
+    version: ">=0.0.0-0"
+    condition: agent.enabled
