@@ -15,6 +15,7 @@ import (
 	"noizr/pkg/config"
 	"noizr/pkg/fleet"
 	"noizr/pkg/health"
+	"noizr/pkg/inventory"
 	"noizr/pkg/logger"
 	"noizr/pkg/metrics"
 	"noizr/pkg/models"
@@ -54,6 +55,9 @@ func main() {
 func (rc *Receiver) register(router *mux.Router) {
 	router.HandleFunc("/api/events/falco", rc.handleFalcoEvent).Methods("POST")
 	router.HandleFunc(fleet.SyncPath, rc.handleSync).Methods("POST")
+	router.HandleFunc(inventory.ContainersPath, rc.handleContainers).Methods("POST")
+	router.HandleFunc(inventory.ImagePath, rc.handleImage).Methods("POST")
+	router.HandleFunc(inventory.ProcessesPath, rc.handleProcesses).Methods("POST")
 }
 
 // authenticate returns the cluster a request comes from, or "" when it carries no
@@ -191,6 +195,78 @@ func (rc *Receiver) handleSync(w http.ResponseWriter, r *http.Request) {
 		logger.Logger.Warnf("Cluster %s took back exceptions %s: %s", cluster, report.Tuning.Revision, report.Tuning.Message)
 	}
 	writeJSON(w, desired)
+}
+
+// handleContainers takes the containers of a cluster and answers with the images
+// whose scan is missing
+func (rc *Receiver) handleContainers(w http.ResponseWriter, r *http.Request) {
+	cluster := rc.authorize(w, r)
+	if cluster == "" {
+		return
+	}
+	var containers inventory.Containers
+	if !readJSON(w, r, maxReportSize, &containers) {
+		return
+	}
+	missing, err := rc.store.SaveContainers(r.Context(), cluster, &containers)
+	if err != nil {
+		storeFailed(w, "store the containers", cluster, err)
+		return
+	}
+	writeJSON(w, inventory.Wanted{Images: missing})
+}
+
+// handleImage takes the scan of an image
+func (rc *Receiver) handleImage(w http.ResponseWriter, r *http.Request) {
+	cluster := rc.authorize(w, r)
+	if cluster == "" {
+		return
+	}
+	var image inventory.Image
+	if !readJSON(w, r, maxReportSize, &image) {
+		return
+	}
+	if image.Key == "" {
+		http.Error(w, "The scan names no image", http.StatusBadRequest)
+		return
+	}
+	image.Normalize()
+	if err := rc.store.SaveImage(r.Context(), cluster, &image); err != nil {
+		storeFailed(w, "store an image", cluster, err)
+		return
+	}
+	writeJSON(w, map[string]string{"status": "accepted"})
+}
+
+// handleProcesses takes the processes of a machine
+func (rc *Receiver) handleProcesses(w http.ResponseWriter, r *http.Request) {
+	cluster := rc.authorize(w, r)
+	if cluster == "" {
+		return
+	}
+	var processes inventory.Processes
+	if !readJSON(w, r, maxReportSize, &processes) {
+		return
+	}
+	if processes.Node == "" {
+		http.Error(w, "The report names no machine", http.StatusBadRequest)
+		return
+	}
+	processes.ReportedAt = time.Now().UTC()
+	for i := range processes.Processes {
+		processes.Processes[i].Cmdline = redact.String(processes.Processes[i].Cmdline)
+	}
+	if err := rc.store.SaveProcesses(r.Context(), cluster, &processes); err != nil {
+		storeFailed(w, "store the processes", cluster, err)
+		return
+	}
+	writeJSON(w, map[string]string{"status": "accepted"})
+}
+
+func storeFailed(w http.ResponseWriter, action, cluster string, err error) {
+	logger.Logger.Errorf("Failed to %s of cluster %s: %v", action, cluster, err)
+	metrics.RecordError("receiver", "store")
+	http.Error(w, "Failed to store the report", http.StatusInternalServerError)
 }
 
 // readJSON decodes the body, or answers the request and returns false

@@ -100,7 +100,7 @@ func (c *client) addAlert(id, outcome, process string) {
 
 func TestEverythingNeedsASession(t *testing.T) {
 	c := setup(t)
-	for _, path := range []string{"/me", "/alerts", "/alerts/x", "/rules", "/exceptions", "/clusters"} {
+	for _, path := range []string{"/me", "/alerts", "/alerts/x", "/rules", "/exceptions", "/clusters", "/targets", "/target"} {
 		c.call("GET", path, "", 401)
 	}
 	c.call("POST", "/exceptions", "{}", 401)

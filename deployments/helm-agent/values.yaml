@@ -1,5 +1,5 @@
-# Values for the noizr agent. It reports the state of Falco to noizr and applies
-# the approved rule exceptions. It only makes outgoing connections.
+# Values for the noizr agent. It reports the state of Falco, the containers and the
+# scan results of Trivy Operator to noizr and applies the approved rule exceptions. It only makes outgoing connections.
 
 server:
   # Address of the noizr receiver. Use https outside of its cluster: the token is
@@ -25,6 +25,24 @@ image:
 
 global:
   imagePullSecrets: []
+
+# Reports the running processes, those in containers and those directly on the
+# machine. This needs one more pod on every node. It runs as root in the machine's
+# process namespace with the capability SYS_PTRACE, only to read which program each
+# process runs. Command lines are sent to noizr, with recognized credentials masked.
+processes:
+  enabled: false
+  # On all nodes, also those that repel other pods
+  tolerations:
+    - operator: Exists
+  nodeSelector: {}
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 10m
+      memory: 32Mi
 
 # Installs Falco with its default rules and lets it send its alerts to noizr. The
 # Falco operator has to be installed before.

@@ -72,6 +72,24 @@ spec:
     json_include_output_property: true
     json_include_output_fields_property: true
     json_include_tags_property: true
+    append_output:
+    - suggested_output: true
+    # Tells noizr more about the process and its container than the rules do
+    - match:
+        source: syscall
+      extra_fields:
+      - proc.name
+      - proc.exepath
+      - proc.cmdline
+      - proc.pid
+      - proc.pname
+      - proc.aname[2]
+      - proc.aname[3]
+      - user.name
+      - user.uid
+      - container.id
+      - container.image.repository
+      - container.image.tag
     http_output:
       enabled: true
       # Falco fills in the token from its environment

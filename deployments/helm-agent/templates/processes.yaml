@@ -1,0 +1,105 @@
+{{- if .Values.processes.enabled }}
+{{- $unconfined := semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "noizr-agent.name" . | trunc 53 }}-processes
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: noizr-agent-processes
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: noizr-agent-processes
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/token: {{ .Values.token | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        {{- if not $unconfined }}
+        container.apparmor.security.beta.kubernetes.io/agent: unconfined
+        {{- end }}
+    spec:
+      hostPID: true
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+      - name: agent
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: ["./agent"]
+        args: ["--config", "/etc/noizr/config.yaml"]
+        securityContext:
+          runAsNonRoot: false
+          runAsUser: 0
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          {{- if $unconfined }}
+          # The default profile hides the programs of processes outside of containers
+          appArmorProfile:
+            type: Unconfined
+          {{- end }}
+          capabilities:
+            drop: ["ALL"]
+            add: ["SYS_PTRACE"]
+        ports:
+        - name: http
+          containerPort: 8080
+        env:
+        - name: NOIZR_AGENT_NODE
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: NOIZR_AGENT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "noizr-agent.tokenSecretName" . }}
+              key: {{ .Values.existingSecretKey }}
+        livenessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          {{- toYaml .Values.processes.resources | nindent 10 }}
+        volumeMounts:
+        - name: config
+          mountPath: /etc/noizr
+          readOnly: true
+        {{- if .Values.server.caSecret }}
+        - name: ca
+          mountPath: /etc/noizr-ca
+          readOnly: true
+        {{- end }}
+      volumes:
+      - name: config
+        configMap:
+          name: {{ include "noizr-agent.name" . }}
+      {{- if .Values.server.caSecret }}
+      - name: ca
+        secret:
+          secretName: {{ .Values.server.caSecret }}
+      {{- end }}
+      {{- with .Values.processes.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.processes.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -50,6 +50,7 @@ data:
       enabled: {{ .Values.forwarder.enabled }}
       url: {{ .Values.forwarder.url | quote }}
       retry_count: {{ .Values.forwarder.retryCount }}
+      format: {{ .Values.forwarder.format | quote }}
       # auth_token is injected via environment variable
 
     metrics:

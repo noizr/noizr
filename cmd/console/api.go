@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"noizr/pkg/fleet"
+	"noizr/pkg/inventory"
 	"noizr/pkg/logger"
 	"noizr/pkg/metrics"
 	"noizr/pkg/models"
@@ -115,7 +117,56 @@ func (c *Console) handleAlert(w http.ResponseWriter, r *http.Request) {
 			suggestions[event.Rule] = tuning.Suggest(event)
 		}
 	}
-	writeJSON(w, map[string]interface{}{"alert": alert, "suggestions": suggestions})
+	running, err := c.addFindings(r.Context(), alert)
+	if err != nil {
+		serverError(w, "read container", err)
+		return
+	}
+	writeJSON(w, map[string]interface{}{"alert": alert, "suggestions": suggestions,
+		"processes": models.Activities(alert.OriginalEvents), "running": running})
+}
+
+// addFindings completes an alert whose container or scan was not known yet when it
+// was analyzed. It reports whether what the alert is about still runs.
+func (c *Console) addFindings(ctx context.Context, alert *models.Alert) (bool, error) {
+	running, err := c.store.GetContainers(ctx, alert.Cluster)
+	if err != nil {
+		return false, err
+	}
+	alert.Target = alertTarget(alert, inventory.NewIndex(running.Containers))
+	if strings.HasPrefix(alert.Target, inventory.MachineTarget("")) {
+		return true, nil
+	}
+	at := slices.IndexFunc(running.Containers, func(container inventory.Container) bool {
+		return container.Target() == alert.Target
+	})
+	if at < 0 {
+		return false, nil
+	}
+	container := &running.Containers[at]
+	if alert.Vulnerabilities == nil && sameImage(alert, container) {
+		image, err := c.store.GetImage(ctx, alert.Cluster, container.ImageKey)
+		if err != nil {
+			return true, err
+		}
+		if findings := inventory.FindingsFor(image, models.Programs(alert.OriginalEvents)); findings != nil {
+			findings.Image = container.Image
+			alert.Vulnerabilities = findings
+		}
+	}
+	return true, nil
+}
+
+// sameImage reports whether a container still runs the image an alert came from
+func sameImage(alert *models.Alert, container *inventory.Container) bool {
+	if len(alert.OriginalEvents) == 0 {
+		return false
+	}
+	place := alert.OriginalEvents[0].Place()
+	if place.Repository == "" || place.Tag == "" {
+		return strings.HasPrefix(container.ID, place.ContainerID) && place.ContainerID != ""
+	}
+	return inventory.NormalizeImage(place.Repository+":"+place.Tag) == inventory.NormalizeImage(container.Image)
 }
 
 func (c *Console) handleAlertStatus(w http.ResponseWriter, r *http.Request) {

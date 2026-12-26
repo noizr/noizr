@@ -123,6 +123,7 @@ forwarder:
   url: "https://webhook.site/your-webhook-id"
   authToken: ""
   retryCount: 3
+  format: noizr  # Or ocsf, for tools that read the Open Cybersecurity Schema Framework
   # Additional environment variables
   env: []
   # Node selector for pod placement
@@ -190,6 +191,8 @@ agent:
   existingSecretKey: cluster-token
   falco:
     create: false  # Installs Falco too. The Falco operator has to be there first
+  processes:
+    enabled: false  # Reports all running processes. Needs extra rights on every node
 
 # Redis configuration
 redis:

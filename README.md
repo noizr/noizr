@@ -1,6 +1,6 @@
 # Noizr - Universal SOC AI Plugin
 
-Noizr is a modular, scalable system for processing security events from Falco and other security tools. It uses AI to analyze and correlate events, identifying real threats and providing detailed summaries and recommendations. Its web console shows every alert with the AI's reasoning, the state of Falco in all your clusters, and lets you turn false positives into Falco rule exceptions.
+Noizr is a modular, scalable system for processing security events from Falco and other security tools. It uses AI to analyze and correlate events, identifying real threats and providing detailed summaries and recommendations. Its web console shows every alert with the AI's reasoning, the state of Falco in all your clusters, and lets you turn false positives into Falco rule exceptions. It also shows what runs in your clusters: containers, their processes, the CVEs in their images and the alerts about them, in one place.
 
 ## Architecture Overview
 
@@ -16,6 +16,8 @@ Noizr runs once, in one cluster. Every cluster with Falco, including that one, g
 │   ▲                  │           │    │           └──▶ Console  ◀── your browser │
 │ Agent ◀── exceptions ┼──────────▶│────┘                                          │
 │       ─── state ─────│           │                                               │
+│   ▲                  │           │                                               │
+│ Trivy Operator       │           │                                               │
 └──────────────────────┘           └───────────────────────────────────────────────┘
 ```
 
@@ -26,7 +28,8 @@ Noizr runs once, in one cluster. Every cluster with Falco, including that one, g
 3. The Processor groups the alerts of a workload or machine and asks the AI whether they are a threat
 4. Every result goes to the alert history, which the Console shows. Threats at or above `min_confidence_score` also go to the Forwarder
 5. The Forwarder sends them to an external system, such as a SIEM
-6. You mark an alert as a false positive in the Console and approve an exception. The agents fetch it and roll it out through the Falco operator
+6. The Agent reports the running containers, the CVEs that Trivy Operator found in their images and, if you switch it on, all running processes. The Processor adds the CVEs to each alert and gives them to the AI, and the Console shows everything per container
+7. You mark an alert as a false positive in the Console and approve an exception. The agents fetch it and roll it out through the Falco operator
 
 ## Docker Images
 
@@ -89,6 +92,7 @@ Key Redis structures used:
 - `noizr:enriched_events:forwarding` - Enriched events being delivered
 - `noizr:alerts` and `noizr:alert:<id>` - Alert history, limited by `history`
 - `noizr:exceptions` - Rule exceptions
+- `noizr:cluster:<name>:containers`, `:images`, `:image_summaries` and `:processes` - What runs in a cluster now. This is replaced with every report, not kept as history
 - `noizr:clusters`, `noizr:cluster:<name>` and `noizr:cluster_tokens` - Clusters. Tokens are stored as hashes
 
 ### Event Processor
@@ -102,6 +106,7 @@ The AI-powered Event Processor analyzes security events to identify threats:
 - Keeps events in Redis until they are handled, so an OpenAI outage or a restart delays alerts but does not lose them
 - Passes on events the AI cannot analyze with a confidence of 0 and a severity taken from the Falco priority
 - Runs as a single instance, because events are correlated in memory
+- Adds the known CVEs of the container's image to the alert and tells the AI about them: first those in the programs that alerted, then the most urgent others
 - Enriches events with summaries, severity ratings, and remediation recommendations
 
 The AI analysis uses a specialized prompt that instructs the model to:
@@ -161,12 +166,14 @@ The Alert Forwarder delivers processed alerts to external systems:
 - Provides authentication via bearer tokens
 - Retries with exponential backoff, then puts the event back in the queue. A webhook may receive the same event twice, so use its `id` to spot repeats
 - Can be disabled if not needed
+- Sends its own JSON, or with `forwarder.format: ocsf` a Detection Finding of the [Open Cybersecurity Schema Framework](https://schema.ocsf.io) 1.8.0, for a SIEM or data lake that reads it. The processes and their container are its `evidences`, the CVEs its `vulnerabilities`
 
 ### Console
 
-The Console is a web interface with three pages:
+The Console is a web interface with four pages:
 
 - **Alerts**: what the AI found and why, with the original events. You confirm an alert, resolve it or mark it as a false positive. The alerts the AI held back have their own tab, so that you can check its judgment
+- **Runtime**: every container and machine with its open alerts, processes and CVEs. Those with the worst alerts and CVEs come first. Search for a CVE to see where it runs
 - **Rules**: the exceptions and the rules that alert most
 - **Clusters**: Falco's version and state on every node, the installed rules files, plugins and settings, and the agent of each cluster
 
@@ -174,7 +181,30 @@ Users sign in with a name and password from the configuration. All users have th
 
 ### Agent
 
-The agent runs in every cluster with Falco. Every 30 seconds it reports the state of Falco to the Receiver and fetches the approved exceptions. It only makes outgoing connections. Without the Falco operator it can report the Falco pods, but not apply exceptions.
+The agent runs in every cluster with Falco. Every 30 seconds it reports the state of Falco to the Receiver and fetches the approved exceptions. Every minute it reports the running containers and new scan results of Trivy Operator. It only makes outgoing connections. Without the Falco operator it can report the Falco pods, but not apply exceptions.
+
+## Containers, Processes and CVEs
+
+**CVEs** come from [Trivy Operator](https://github.com/aquasecurity/trivy-operator). Noizr has no scanner of its own. Install it in every cluster:
+
+```bash
+helm repo add aqua https://aquasecurity.github.io/helm-charts/
+helm upgrade --install trivy-operator aqua/trivy-operator \
+  --namespace trivy-system --create-namespace \
+  --set trivy.additionalVulnerabilityReportFields="Target\,Class\,PackagePath"
+```
+
+The last setting lets noizr find out which CVEs are in a running program instead of a library or tool nobody uses. The rest works without it. Do not use Trivy 0.69.4 to 0.69.6, which were [compromised](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23).
+
+**Processes** from alerts are always shown. To see all running ones, in containers and directly on the machines, set `agent.processes.enabled: true`, or `processes.enabled: true` for the chart `noizr-agent`. This runs one more pod on every node, as root, in the machine's process namespace and with the capability `SYS_PTRACE`. It only reads `/proc`. In a namespace that enforces Pod Security Standards, it needs the level `privileged`. Command lines are masked like events before they leave the node.
+
+What to keep in mind:
+
+- A CVE counts as being in a program if the scanner names the program's file, or if the package of the operating system is called like the program. CVEs in the libraries it loads are listed for the image, but not for the program
+- If Trivy gives no severity but a CVSS score, noizr derives the severity from the score. Its numbers can therefore be higher than Trivy's
+- Trivy Operator scans images, so programs installed directly on a machine have no CVEs
+- An alert keeps the CVEs that were known when it was raised. If the image was scanned later, the Console fills them in while the container still runs that image
+- Processes are read once a minute, so short ones are only seen if Falco reports them
 
 ## Tuning Falco Rules
 
@@ -292,6 +322,17 @@ The token is in the secret `noizr-credentials` as `cluster-token`:
 
 ```bash
 kubectl get secret noizr-credentials -o jsonpath='{.data.cluster-token}' | base64 -d; echo
+```
+
+So that alerts always name the process and its container, also add this to an existing Falco:
+
+```yaml
+append_output:
+- suggested_output: true
+- match:
+    source: syscall
+  extra_fields: [proc.name, proc.exepath, proc.cmdline, proc.pid, proc.pname, "proc.aname[2]", "proc.aname[3]",
+    user.name, user.uid, container.id, container.image.repository, container.image.tag]
 ```
 
 ### Adding More Clusters
@@ -413,6 +454,8 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 | `agent.token` | Token of this cluster. Also read from `NOIZR_AGENT_TOKEN` | "" |
 | `agent.ca_file` | Certificate authority of the Receiver, if it is not a public one | "" |
 | `agent.interval` | Time between two reports | "30s" |
+| `agent.node` | Report the processes of this machine, and nothing else. Also read from `NOIZR_AGENT_NODE` | "" |
+| `agent.proc_path` | Where the machine's `/proc` is | "/proc" |
 
 ### Redis Configuration
 
@@ -443,6 +486,7 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 | `forwarder.url` | Webhook URL | "https://example.com/webhook" |
 | `forwarder.auth_token` | Authentication token | "" |
 | `forwarder.retry_count` | Number of retries | 3 |
+| `forwarder.format` | "noizr", or "ocsf" for the Open Cybersecurity Schema Framework | "noizr" |
 
 ### Processor Settings
 
@@ -471,7 +515,9 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 │   ├── ai/             # AI client implementations
 │   ├── redact/         # Masking of credentials
 │   ├── tuning/         # Falco rule exceptions
-│   ├── fleet/          # What agents and the receiver exchange
+│   ├── fleet/          # What agents and the receiver exchange about Falco
+│   ├── inventory/      # Containers, processes and CVEs
+│   ├── ocsf/           # Alerts as OCSF findings
 │   ├── config/         # Configuration
 │   ├── logger/         # Logging utilities
 ├── deployments/
@@ -675,6 +721,9 @@ To restore:
 
 **Problem**: A cluster shows "The agent is not reporting"
 - Look at the logs of the agent in that cluster. It names the address and the reason
+
+**Problem**: Containers are "Not scanned"
+- Check that Trivy Operator runs and that `kubectl get vulnerabilityreports -A` lists the image. A first scan of a cluster can take a while
 
 **Problem**: An exception was taken back
 - The Rules page shows why. Correct the exception and approve it again

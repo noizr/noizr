@@ -17,6 +17,7 @@ import (
 	"noizr/pkg/logger"
 	"noizr/pkg/metrics"
 	"noizr/pkg/models"
+	"noizr/pkg/ocsf"
 	"noizr/pkg/store"
 )
 
@@ -98,8 +99,20 @@ func (f *Forwarder) handle(ctx context.Context, raw string) {
 		return
 	}
 
+	body := raw
+	if f.cfg.Forwarder.Format == config.FormatOCSF {
+		finding, err := json.Marshal(ocsf.Finding(&evt))
+		if err != nil {
+			log.Errorf("Discarding event %s, which OCSF cannot hold: %v", evt.ID, err)
+			metrics.RecordError("forwarder", "bad_event")
+			f.finish(ctx, raw)
+			return
+		}
+		body = string(finding)
+	}
+
 	start := time.Now()
-	if err := f.deliver(ctx, evt.ID, raw); err != nil {
+	if err := f.deliver(ctx, evt.ID, body); err != nil {
 		if ctx.Err() != nil {
 			return // recovered by the next run
 		}

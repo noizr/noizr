@@ -14,6 +14,7 @@ import (
 
 	"noizr/pkg/config"
 	"noizr/pkg/fleet"
+	"noizr/pkg/inventory"
 	"noizr/pkg/store"
 	"noizr/pkg/tuning"
 )
@@ -55,7 +56,7 @@ func TestOnlyKnownClustersCanSend(t *testing.T) {
 		{"", "", 401}, {"local", "wrong", 401}, {"local", "", 401}, {"other", "secret", 401},
 		{"prod", "secret", 401}, {"local", token, 401}, {"local", "secret", 200}, {"prod", token, 200},
 	} {
-		for _, path := range []string{"/api/events/falco", fleet.SyncPath} {
+		for _, path := range []string{"/api/events/falco", fleet.SyncPath, inventory.ContainersPath} {
 			if got := send(path, tt.user, tt.token, event).Code; got != tt.want {
 				t.Errorf("%s as %q: status %d, want %d", path, tt.user, got, tt.want)
 			}
@@ -166,4 +167,28 @@ func TestExceptionRollout(t *testing.T) {
 	send("/api/events/falco", "local", "secret", `{"rule":"Falco internal: hot restart failure","source":"internal",`+
 		`"output":"/etc/falco/rules.d/99-03-noizr-tuning-inline.yaml: Invalid\n rule 'Ghost': no rule by that name"}`)
 	expect(sync(fleet.TuningPending, ""), "noizr_two", "noizr_three")
+}
+
+func TestStoresWhatRuns(t *testing.T) {
+	rc, send := setup(t)
+	ctx := context.Background()
+	for path, body := range map[string]string{
+		inventory.ImagePath:     `{"key":"k","version":"1","counts":{"critical":99},"vulnerabilities":[{"id":"CVE-1","severity":"HIGH","link":"javascript:x"}]}`,
+		inventory.ProcessesPath: `{"node":"node-a","processes":[{"name":"app","cmdline":"app --token abcdef"}]}`,
+	} {
+		if w := send(path, "local", "secret", body); w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if w := send(path, "local", "secret", `{}`); w.Code != 400 {
+			t.Errorf("%s without a name: %d", path, w.Code)
+		}
+	}
+	image, err := rc.store.GetImage(ctx, "local", "k")
+	if err != nil || image.Counts != (inventory.Counts{High: 1}) || image.Vulnerabilities[0].Link != "" {
+		t.Errorf("image %+v, err %v", image, err)
+	}
+	machines, err := rc.store.ListProcesses(ctx, "local", time.Now())
+	if err != nil || len(machines) != 1 || machines[0].Processes[0].Cmdline != "app --token ***" {
+		t.Errorf("machines %+v, err %v", machines, err)
+	}
 }

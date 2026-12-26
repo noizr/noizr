@@ -12,6 +12,12 @@ import (
 	"noizr/pkg/fleet"
 )
 
+// Formats of what the forwarder sends
+const (
+	FormatNoizr = "noizr"
+	FormatOCSF  = "ocsf"
+)
+
 // Config holds the application configuration
 type Config struct {
 	Server struct {
@@ -44,6 +50,10 @@ type Config struct {
 		// CAFile verifies the receiver, in addition to the system's certificates
 		CAFile   string        `mapstructure:"ca_file"`
 		Interval time.Duration `mapstructure:"interval" validate:"min=5s"`
+		// Node makes the agent report the processes of this machine, and only them
+		Node string `mapstructure:"node"`
+		// ProcPath is where the machine's /proc is
+		ProcPath string `mapstructure:"proc_path"`
 	} `mapstructure:"agent"`
 
 	History struct {
@@ -73,6 +83,8 @@ type Config struct {
 		URL        string `mapstructure:"url" validate:"omitempty,url"`
 		AuthToken  string `mapstructure:"auth_token"`
 		RetryCount int    `mapstructure:"retry_count" validate:"min=0,max=10"`
+		// Format is FormatNoizr or FormatOCSF
+		Format string `mapstructure:"format" validate:"oneof=noizr ocsf"`
 	} `mapstructure:"forwarder"`
 
 	ProcessorSettings struct {
@@ -165,6 +177,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("receiver.local_cluster", "local")
 	v.SetDefault("console.session_hours", 12)
 	v.SetDefault("agent.interval", "30s")
+	v.SetDefault("agent.proc_path", "/proc")
 
 	// History defaults
 	v.SetDefault("history.max_alerts", 5000)
@@ -183,6 +196,7 @@ func setDefaults(v *viper.Viper) {
 	// Forwarder defaults
 	v.SetDefault("forwarder.enabled", false)
 	v.SetDefault("forwarder.retry_count", 3)
+	v.SetDefault("forwarder.format", FormatNoizr)
 
 	// Processor defaults
 	v.SetDefault("processor_settings.correlation_timeframe_minutes", 5)
@@ -230,6 +244,9 @@ func overrideFromEnv(config *Config) {
 	}
 	if token := os.Getenv("NOIZR_AGENT_TOKEN"); token != "" {
 		config.Agent.Token = token
+	}
+	if node := os.Getenv("NOIZR_AGENT_NODE"); node != "" {
+		config.Agent.Node = node
 	}
 	if level := os.Getenv("NOIZR_LOG_LEVEL"); level != "" {
 		config.Logging.Level = level
@@ -289,6 +306,9 @@ func validateConfig(config *Config) error {
 		}
 		if config.Forwarder.RetryCount < 0 || config.Forwarder.RetryCount > 10 {
 			return fmt.Errorf("forwarder retry count must be between 0 and 10")
+		}
+		if config.Forwarder.Format != FormatNoizr && config.Forwarder.Format != FormatOCSF {
+			return fmt.Errorf("forwarder format must be %q or %q", FormatNoizr, FormatOCSF)
 		}
 	}
 

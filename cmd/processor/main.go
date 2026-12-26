@@ -15,6 +15,7 @@ import (
 	"noizr/pkg/circuitbreaker"
 	"noizr/pkg/config"
 	"noizr/pkg/health"
+	"noizr/pkg/inventory"
 	"noizr/pkg/logger"
 	"noizr/pkg/metrics"
 	"noizr/pkg/models"
@@ -254,11 +255,19 @@ func (p *Processor) processBatch(ctx context.Context, workloadID string, batch [
 		}
 	}
 
-	alert, err := p.analyze(ctx, events)
+	container, findings := p.lookUp(ctx, events)
+	alert, err := p.analyze(ctx, events, findings)
 	if err != nil {
 		return err
 	}
 	describe(alert, workloadID, events)
+	alert.Vulnerabilities = findings
+	switch {
+	case container != nil:
+		alert.Target = container.Target()
+	case events[0].OnMachine():
+		alert.Target = inventory.MachineTarget(events[0].Hostname)
+	}
 
 	result := store.Result{
 		Alert:     *alert,
@@ -288,19 +297,51 @@ func (p *Processor) processBatch(ctx context.Context, workloadID string, batch [
 	return nil
 }
 
+// lookUp finds the container the events come from and the known vulnerabilities of
+// its image. Both are nil when unknown, which must not hold up an alert.
+func (p *Processor) lookUp(ctx context.Context, events []models.FalcoEvent) (*inventory.Container, *inventory.Findings) {
+	place, cluster := events[0].Place(), events[0].Cluster
+	if events[0].OnMachine() {
+		return nil, nil
+	}
+	failed := func(err error) {
+		logger.Logger.Errorf("Failed to look up the container of an alert: %v", err)
+		metrics.RecordError("processor", "store")
+	}
+	containers, err := p.store.GetContainers(ctx, cluster)
+	if err != nil {
+		failed(err)
+		return nil, nil
+	}
+	container := inventory.NewIndex(containers.Containers).Find(place)
+	if container == nil {
+		return nil, nil
+	}
+	image, err := p.store.GetImage(ctx, cluster, container.ImageKey)
+	if err != nil {
+		failed(err)
+		return container, nil
+	}
+	findings := inventory.FindingsFor(image, models.Programs(events))
+	if findings != nil {
+		findings.Image = container.Image
+	}
+	return container, findings
+}
+
 func (p *Processor) repeatWindow() time.Duration {
 	return time.Duration(p.cfg.ProcessorSettings.RepeatWindowMinutes) * time.Minute
 }
 
 // analyze has the AI judge the events. An error means that they can be tried again.
-func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent, findings *inventory.Findings) (*models.EnrichedEvent, error) {
 	log := logger.Logger
 
 	var verdict *models.Verdict
 	var unanalyzable error
 	err := p.breaker.Execute(func() error {
 		var err error
-		verdict, err = p.ai.AnalyzeEvents(ctx, events)
+		verdict, err = p.ai.AnalyzeEvents(ctx, events, findings)
 		if errors.Is(err, ai.ErrUnanalyzable) {
 			unanalyzable = err // specific to these events, not an outage
 			return nil

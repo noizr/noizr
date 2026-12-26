@@ -73,7 +73,8 @@ func (s *RedisStore) RemoveCluster(ctx context.Context, name string) error {
 	pipe := s.Client.TxPipeline()
 	removed := pipe.HDel(ctx, clusterTokens, name)
 	pipe.SRem(ctx, clusterNames, name)
-	pipe.Del(ctx, clusterKey(name), rulesKey(name), blockedKey(name))
+	pipe.Del(ctx, clusterKey(name), rulesKey(name), blockedKey(name),
+		containersKey(name), imagesKey(name), summariesKey(name), processesKey(name))
 	if _, err := pipe.Exec(ctx); err != nil {
 		return err
 	}
@@ -137,11 +138,10 @@ func (s *RedisStore) GetCluster(ctx context.Context, name string) (*fleet.Cluste
 
 // ListClusters returns all clusters by name
 func (s *RedisStore) ListClusters(ctx context.Context) ([]fleet.Cluster, error) {
-	names, err := s.Client.SMembers(ctx, clusterNames).Result()
+	names, err := s.ClusterNames(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
 	clusters := make([]fleet.Cluster, 0, len(names))
 	for _, name := range names {
 		cluster, err := s.GetCluster(ctx, name)
@@ -154,9 +154,32 @@ func (s *RedisStore) ListClusters(ctx context.Context) ([]fleet.Cluster, error) 
 		}
 		cluster.Desired = desired.Revision
 		cluster.Exceptions = exceptionIDs(exceptions)
+		if cluster.Coverage, err = s.coverage(ctx, name); err != nil {
+			return nil, err
+		}
 		clusters = append(clusters, *cluster)
 	}
 	return clusters, nil
+}
+
+// coverage sums up how much of a cluster noizr can see
+func (s *RedisStore) coverage(ctx context.Context, name string) (*fleet.Coverage, error) {
+	containers, err := s.GetContainers(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	machines, err := s.ListProcesses(ctx, name, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	coverage := &fleet.Coverage{ScannerInstalled: containers.ScannerInstalled, Containers: len(containers.Containers),
+		Nodes: len(containers.Nodes), ProcessNodes: len(machines), Problems: containers.Problems}
+	for _, c := range containers.Containers {
+		if c.ImageKey != "" {
+			coverage.Scanned++
+		}
+	}
+	return coverage, nil
 }
 
 // Sync stores an agent's report and returns the exceptions its cluster should run

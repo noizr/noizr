@@ -1,5 +1,5 @@
-// The console is noizr's web interface: the alert history, the tuning of Falco
-// rules and the state of Falco in every cluster.
+// The console is noizr's web interface: the alert history, what runs in the
+// clusters with its known vulnerabilities, the tuning of Falco rules and the state of Falco in every cluster.
 package main
 
 import (
@@ -47,6 +47,8 @@ func (c *Console) register(router *mux.Router) {
 	api.HandleFunc("/alerts", c.handleAlerts).Methods("GET")
 	api.HandleFunc("/alerts/{id}", c.handleAlert).Methods("GET")
 	api.HandleFunc("/alerts/{id}/status", c.handleAlertStatus).Methods("POST")
+	api.HandleFunc("/targets", c.handleTargets).Methods("GET")
+	api.HandleFunc("/target", c.handleTarget).Methods("GET")
 	api.HandleFunc("/rules", c.handleRules).Methods("GET")
 	api.HandleFunc("/exceptions", c.handleExceptions).Methods("GET")
 	api.HandleFunc("/exceptions", c.handleCreateException).Methods("POST")

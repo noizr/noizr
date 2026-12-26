@@ -2,10 +2,11 @@ import { alertsPage, resetAlerts } from './alerts.js';
 import { clustersPage } from './clusters.js';
 import { action, api, h, notify } from './dom.js';
 import { rulesPage } from './exceptions.js';
+import { resetRuntime, runtimePage } from './runtime.js';
 
 const refreshEvery = 15000;
 const app = document.getElementById('app');
-const pages = { alerts: ['Alerts', alertsPage], rules: ['Rules', rulesPage], clusters: ['Clusters', clustersPage] };
+const pages = { alerts: ['Alerts', alertsPage], runtime: ['Runtime', runtimePage], rules: ['Rules', rulesPage], clusters: ['Clusters', clustersPage] };
 
 let user;
 let content;
@@ -53,6 +54,7 @@ function showLogin() {
   user = undefined;
   current = undefined;
   resetAlerts();
+  resetRuntime();
   document.querySelectorAll('dialog').forEach((d) => d.close());
   document.title = 'Sign in · noizr';
   const name = h('input', { autocomplete: 'username', required: true, value: 'admin' });

@@ -13,6 +13,7 @@ import (
 	"noizr/pkg/ai"
 	"noizr/pkg/circuitbreaker"
 	"noizr/pkg/config"
+	"noizr/pkg/inventory"
 	"noizr/pkg/models"
 	"noizr/pkg/store"
 )
@@ -23,10 +24,12 @@ type fakeAI struct {
 	confidence float64
 	benign     bool
 	batches    []int
+	findings   *inventory.Findings // of the last request
 }
 
-func (f *fakeAI) AnalyzeEvents(_ context.Context, events []models.FalcoEvent) (*models.Verdict, error) {
+func (f *fakeAI) AnalyzeEvents(_ context.Context, events []models.FalcoEvent, findings *inventory.Findings) (*models.Verdict, error) {
 	f.batches = append(f.batches, len(events))
+	f.findings = findings
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -244,4 +247,32 @@ func TestQueueIsLimitedWithoutForwarder(t *testing.T) {
 		}
 	}
 	expectQueues(t, p, 0, 3)
+}
+
+func TestAlertCarriesVulnerabilities(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9}
+	p := newProcessor(t, provider)
+	ctx := context.Background()
+	_, err := p.store.SaveContainers(ctx, "prod", &inventory.Containers{Containers: []inventory.Container{
+		{ID: "0123456789abcdef", Name: "nginx", Namespace: "shop", OwnerKind: "Deployment", OwnerName: "web", Image: "nginx:1.25", ImageKey: "k"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := &inventory.Image{Summary: inventory.Summary{Key: "k"}, Vulnerabilities: []inventory.Vulnerability{
+		{ID: "CVE-1", Severity: "High", Package: "bash", System: true}}}
+	image.Normalize()
+	if err := p.store.SaveImage(ctx, "prod", image); err != nil {
+		t.Fatal(err)
+	}
+	receiveEvents(t, p, models.FalcoEvent{Rule: "Shell", Cluster: "prod", OutputFields: map[string]interface{}{
+		"container.id": "0123456789ab", "proc.name": "bash", "proc.exepath": "/bin/bash"}})
+	processIdle(p)
+
+	alert := onlyAlert(t, p)
+	if f := alert.Vulnerabilities; f == nil || f.Image != "nginx:1.25" || len(f.Involved) != 1 || alert.Target != "shop/Deployment/web/nginx" {
+		t.Fatalf("alert %+v", alert)
+	}
+	if provider.findings == nil || provider.findings.Counts.High != 1 {
+		t.Fatalf("the AI got %+v", provider.findings)
+	}
 }

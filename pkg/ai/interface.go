@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"noizr/pkg/inventory"
 	"noizr/pkg/models"
 )
 
@@ -14,8 +15,9 @@ var ErrUnanalyzable = errors.New("events could not be analyzed")
 // Provider defines the interface for AI providers
 type Provider interface {
 	// AnalyzeEvents analyzes a batch of events and determines if they represent a
-	// real threat
-	AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.Verdict, error)
+	// real threat. findings are the known vulnerabilities of the image they come
+	// from, or nil.
+	AnalyzeEvents(ctx context.Context, events []models.FalcoEvent, findings *inventory.Findings) (*models.Verdict, error)
 
 	// Close closes any connections or resources
 	Close() error
