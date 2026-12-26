@@ -21,9 +21,22 @@ import (
 // does not listen yet
 const redisWait = 25 * time.Second
 
-// Start parses the command line, loads the configuration, sets up logging and
-// connects to Redis. It exits the process when any of that fails.
+// Start loads the configuration as LoadConfig does and connects to Redis. It
+// exits the process when any of that fails.
 func Start(name string) (*config.Config, *store.RedisStore) {
+	cfg := LoadConfig(name)
+	redisStore, err := connectRedis(cfg)
+	if err != nil {
+		logger.Logger.Fatalf("Failed to connect to Redis: %v", err)
+	}
+	logger.Logger.Infof("Redis connected at %s", cfg.Redis.Address)
+
+	return cfg, redisStore
+}
+
+// LoadConfig parses the command line, loads the configuration and sets up
+// logging. It exits the process when any of that fails.
+func LoadConfig(name string) *config.Config {
 	configPath := flag.String("config", "", "Path to config file")
 	logLevel := flag.String("log-level", "", "Log level: debug, info, warn or error (default: logging.level from the config)")
 	port := flag.Int("port", 0, "HTTP port (default: server.port from the config)")
@@ -47,13 +60,7 @@ func Start(name string) (*config.Config, *store.RedisStore) {
 	}
 	log.Infof("Starting %s: %s", name, version.String())
 
-	redisStore, err := connectRedis(cfg)
-	if err != nil {
-		log.Fatalf("Failed to connect to Redis: %v", err)
-	}
-	log.Infof("Redis connected at %s", cfg.Redis.Address)
-
-	return cfg, redisStore
+	return cfg
 }
 
 // connectRedis keeps trying for a while, since Redis often starts at the same
@@ -86,7 +93,14 @@ func NewRouter(cfg *config.Config, checker *health.Checker) *mux.Router {
 func Serve(cfg *config.Config, handler http.Handler) {
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	logger.Logger.Infof("Listening on port %d", cfg.Server.Port)
-	if err := http.ListenAndServe(addr, handler); err != nil {
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	if err := server.ListenAndServe(); err != nil {
 		logger.Logger.Fatalf("Server failed: %v", err)
 	}
 }

@@ -20,9 +20,9 @@ func TestHandler(t *testing.T) {
 		code    int
 		status  string
 	}{
-		{"healthy", NewChecker(up, nil), http.StatusOK, "healthy"},
-		{"AI down does not fail the service", NewChecker(up, aiDown), http.StatusOK, "healthy"},
-		{"Redis down", NewChecker(down, aiDown), http.StatusServiceUnavailable, "unhealthy"},
+		{"healthy", NewChecker("redis", up, nil), http.StatusOK, "healthy"},
+		{"AI down does not fail the service", NewChecker("redis", up, aiDown), http.StatusOK, "healthy"},
+		{"Redis down", NewChecker("redis", down, aiDown), http.StatusServiceUnavailable, "unhealthy"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()

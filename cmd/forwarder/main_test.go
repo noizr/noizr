@@ -34,7 +34,7 @@ func setup(t *testing.T, failures int32) (*Forwarder, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redisStore.StoreProcessedEvent(context.Background(), models.EnrichedEvent{ID: "id"}, 0); err != nil {
+	if err := redisStore.SaveResult(context.Background(), store.Result{Alert: models.EnrichedEvent{ID: "id"}, Forward: true}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{}

@@ -14,8 +14,8 @@ var ErrUnanalyzable = errors.New("events could not be analyzed")
 // Provider defines the interface for AI providers
 type Provider interface {
 	// AnalyzeEvents analyzes a batch of events and determines if they represent a
-	// real threat. It returns nil, nil when the events are judged benign.
-	AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error)
+	// real threat
+	AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.Verdict, error)
 
 	// Close closes any connections or resources
 	Close() error

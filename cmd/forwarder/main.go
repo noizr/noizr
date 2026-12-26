@@ -39,7 +39,7 @@ func main() {
 		return
 	}
 
-	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker(redisStore.Ping, nil)))
+	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker("redis", redisStore.Ping, nil)))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

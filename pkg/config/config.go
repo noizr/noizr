@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/spf13/viper"
+
+	"noizr/pkg/fleet"
 )
 
 // Config holds the application configuration
@@ -15,6 +17,39 @@ type Config struct {
 	Server struct {
 		Port int `mapstructure:"port" validate:"required,min=1,max=65535"`
 	} `mapstructure:"server"`
+
+	// Receiver decides who may send events
+	Receiver struct {
+		// LocalCluster names the cluster noizr itself runs in, LocalToken is what
+		// its Falco and agent identify with. More clusters are added in the console.
+		LocalCluster string `mapstructure:"local_cluster"`
+		LocalToken   string `mapstructure:"local_token"`
+		// AllowAnonymous accepts events without a token, as from the local cluster
+		AllowAnonymous bool `mapstructure:"allow_anonymous"`
+	} `mapstructure:"receiver"`
+
+	Console struct {
+		// Users maps lower-case user names to passwords
+		Users        map[string]string `mapstructure:"users"`
+		SessionHours int               `mapstructure:"session_hours" validate:"min=1"`
+		// SecureCookies restricts the session to HTTPS
+		SecureCookies bool `mapstructure:"secure_cookies"`
+	} `mapstructure:"console"`
+
+	Agent struct {
+		// ServerURL is the address of the receiver
+		ServerURL string `mapstructure:"server_url"`
+		Cluster   string `mapstructure:"cluster"`
+		Token     string `mapstructure:"token"`
+		// CAFile verifies the receiver, in addition to the system's certificates
+		CAFile   string        `mapstructure:"ca_file"`
+		Interval time.Duration `mapstructure:"interval" validate:"min=5s"`
+	} `mapstructure:"agent"`
+
+	History struct {
+		MaxAlerts     int64 `mapstructure:"max_alerts" validate:"min=1"`
+		RetentionDays int   `mapstructure:"retention_days" validate:"min=1"`
+	} `mapstructure:"history"`
 
 	Redis struct {
 		Address  string `mapstructure:"address" validate:"required"`
@@ -44,6 +79,9 @@ type Config struct {
 		CorrelationTimeframeMinutes    int     `mapstructure:"correlation_timeframe_minutes" validate:"min=1,max=60"`
 		MinConfidenceScore             float64 `mapstructure:"min_confidence_score" validate:"min=0,max=1"`
 		IdleProcessingThresholdSeconds int     `mapstructure:"idle_processing_threshold_seconds" validate:"min=10,max=300"`
+		// RepeatWindowMinutes is how long repeats of analyzed events are added to
+		// the earlier alert instead of being analyzed again. Zero turns it off.
+		RepeatWindowMinutes int `mapstructure:"repeat_window_minutes" validate:"min=0"`
 	} `mapstructure:"processor_settings"`
 
 	// New configuration sections
@@ -123,6 +161,15 @@ func setDefaults(v *viper.Viper) {
 	// Server defaults
 	v.SetDefault("server.port", 8080)
 
+	// Receiver, console and agent defaults
+	v.SetDefault("receiver.local_cluster", "local")
+	v.SetDefault("console.session_hours", 12)
+	v.SetDefault("agent.interval", "30s")
+
+	// History defaults
+	v.SetDefault("history.max_alerts", 5000)
+	v.SetDefault("history.retention_days", 30)
+
 	// Redis defaults
 	v.SetDefault("redis.address", "localhost:6379")
 	v.SetDefault("redis.db", 0)
@@ -141,6 +188,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("processor_settings.correlation_timeframe_minutes", 5)
 	v.SetDefault("processor_settings.min_confidence_score", 0.7)
 	v.SetDefault("processor_settings.idle_processing_threshold_seconds", 60)
+	v.SetDefault("processor_settings.repeat_window_minutes", 60)
 
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", true)
@@ -171,6 +219,18 @@ func overrideFromEnv(config *Config) {
 	if token := os.Getenv("NOIZR_FORWARDER_AUTH_TOKEN"); token != "" {
 		config.Forwarder.AuthToken = token
 	}
+	if token := os.Getenv("NOIZR_LOCAL_TOKEN"); token != "" {
+		config.Receiver.LocalToken = token
+	}
+	if password := os.Getenv("NOIZR_CONSOLE_ADMIN_PASSWORD"); password != "" {
+		if config.Console.Users == nil {
+			config.Console.Users = map[string]string{}
+		}
+		config.Console.Users["admin"] = password
+	}
+	if token := os.Getenv("NOIZR_AGENT_TOKEN"); token != "" {
+		config.Agent.Token = token
+	}
 	if level := os.Getenv("NOIZR_LOG_LEVEL"); level != "" {
 		config.Logging.Level = level
 	}
@@ -181,6 +241,20 @@ func validateConfig(config *Config) error {
 	// Validate server port
 	if config.Server.Port < 1 || config.Server.Port > 65535 {
 		return fmt.Errorf("server port must be between 1 and 65535")
+	}
+
+	// Validate receiver, console, agent and history
+	if !fleet.ValidClusterName(config.Receiver.LocalCluster) {
+		return fmt.Errorf("receiver local cluster must consist of lower-case letters, digits and dashes")
+	}
+	if config.Console.SessionHours < 1 {
+		return fmt.Errorf("console session hours must be at least 1")
+	}
+	if config.Agent.Interval < 5*time.Second {
+		return fmt.Errorf("agent interval must be at least 5s")
+	}
+	if config.History.MaxAlerts < 1 || config.History.RetentionDays < 1 {
+		return fmt.Errorf("history max alerts and retention days must be at least 1")
 	}
 
 	// Validate Redis configuration
@@ -227,6 +301,10 @@ func validateConfig(config *Config) error {
 	}
 	if config.ProcessorSettings.IdleProcessingThresholdSeconds < 10 || config.ProcessorSettings.IdleProcessingThresholdSeconds > 300 {
 		return fmt.Errorf("idle processing threshold must be between 10 and 300 seconds")
+	}
+
+	if config.ProcessorSettings.RepeatWindowMinutes < 0 {
+		return fmt.Errorf("repeat window must not be negative")
 	}
 
 	// Validate circuit breaker settings

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -23,16 +24,24 @@ import (
 const (
 	pollInterval = time.Second
 	statInterval = 30 * time.Second
-	// maxBatchEvents limits how many events go into one AI request
+	// maxBatchEvents limits how many different events go into one AI request
 	maxBatchEvents = 100
 	// unforwardedKeep is how many enriched events are kept for later when the
 	// forwarder is disabled and nothing empties the queue
 	unforwardedKeep = 1000
 )
 
+// CollectedEvent is an event with its repeats
+type CollectedEvent struct {
+	models.FalcoEvent
+	Fingerprint string
+	StreamIDs   []string
+}
+
 // WorkloadEvents tracks the events collected for one workload
 type WorkloadEvents struct {
-	Events       []models.FalcoEvent
+	Events       []*CollectedEvent
+	known        map[string]*CollectedEvent // by fingerprint
 	FirstEventAt time.Time
 	LastEventAt  time.Time
 }
@@ -72,7 +81,7 @@ func main() {
 	})
 
 	aiHealthy := func() bool { return breaker.GetState() == circuitbreaker.Closed }
-	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker(redisStore.Ping, aiHealthy)))
+	go app.Serve(cfg, app.NewRouter(cfg, health.NewChecker("redis", redisStore.Ping, aiHealthy)))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -145,13 +154,36 @@ func (p *Processor) collect(events []models.FalcoEvent, now time.Time) {
 		id := extractWorkloadID(event)
 		workload, exists := p.workloads[id]
 		if !exists {
-			workload = &WorkloadEvents{FirstEventAt: now}
+			workload = &WorkloadEvents{FirstEventAt: now, known: map[string]*CollectedEvent{}}
 			p.workloads[id] = workload
 			logger.Logger.Infof("Starting collection for new workload: %s", id)
 		}
-		workload.Events = append(workload.Events, event)
+		workload.add(event)
 		workload.LastEventAt = now
 	}
+}
+
+// add merges an event into an earlier one that it repeats
+func (w *WorkloadEvents) add(event models.FalcoEvent) {
+	fingerprint := event.Fingerprint()
+	if known := w.known[fingerprint]; known != nil {
+		known.Count = known.Occurrences() + 1
+		known.LastTime = event.Time
+		known.StreamIDs = append(known.StreamIDs, event.StreamID)
+		return
+	}
+	collected := &CollectedEvent{
+		FalcoEvent: event, Fingerprint: fingerprint, StreamIDs: []string{event.StreamID}}
+	w.known[fingerprint] = collected
+	w.Events = append(w.Events, collected)
+}
+
+// remove drops the first n events, which are finished
+func (w *WorkloadEvents) remove(n int) {
+	for _, event := range w.Events[:n] {
+		delete(w.known, event.Fingerprint)
+	}
+	w.Events = w.Events[n:]
 }
 
 // processDue processes the workloads that went idle, reached the end of the
@@ -172,7 +204,7 @@ func (p *Processor) processDue(ctx context.Context, now time.Time) {
 		if len(batch) > maxBatchEvents {
 			batch = batch[:maxBatchEvents]
 		}
-		err := p.processBatch(ctx, batch)
+		err := p.processBatch(ctx, id, batch, now)
 		if errors.Is(err, circuitbreaker.ErrOpen) || ctx.Err() != nil {
 			return // nothing else would get through either
 		}
@@ -183,65 +215,92 @@ func (p *Processor) processDue(ctx context.Context, now time.Time) {
 
 		log.Infof("Processed workload %s: %d events, idle for %v, collected over %v",
 			id, len(batch), idle.Round(time.Second), total.Round(time.Second))
-		workload.Events = workload.Events[len(batch):]
+		workload.remove(len(batch))
 		if len(workload.Events) == 0 {
 			delete(p.workloads, id)
 		}
 	}
 }
 
-// processBatch analyzes events, queues the result if it is a threat and then
-// acknowledges the events. On error the events are left unacknowledged.
-func (p *Processor) processBatch(ctx context.Context, events []models.FalcoEvent) error {
+// processBatch analyzes events, saves the result and finishes the events. On error
+// the events are left unacknowledged.
+func (p *Processor) processBatch(ctx context.Context, workloadID string, batch []*CollectedEvent, now time.Time) error {
 	log := logger.Logger
 	start := time.Now()
 
-	enriched, err := p.analyze(ctx, events)
+	events := make([]models.FalcoEvent, len(batch))
+	var fingerprints, streamIDs []string
+	total := 0
+	for i, event := range batch {
+		events[i] = event.FalcoEvent
+		fingerprints = append(fingerprints, event.Fingerprint)
+		streamIDs = append(streamIDs, event.StreamIDs...)
+		total += event.Occurrences()
+	}
+
+	if p.repeatWindow() > 0 {
+		id, err := p.store.FindRepeated(ctx, fingerprints)
+		if err == nil && id != "" {
+			err = p.store.AddRepeats(ctx, id, total, now, streamIDs)
+		}
+		if err != nil {
+			metrics.RecordError("processor", "store")
+			return fmt.Errorf("look up repeated events: %w", err)
+		}
+		if id != "" {
+			log.Infof("Added %d repeated events to alert %s", total, id)
+			metrics.RecordEventProcessed("None", "repeated")
+			return nil
+		}
+	}
+
+	alert, err := p.analyze(ctx, events)
 	if err != nil {
 		return err
 	}
+	describe(alert, workloadID, events)
 
-	if enriched != nil {
-		var keep int64
-		if !p.cfg.Forwarder.Enabled {
-			keep = unforwardedKeep
-		}
-		if err := p.store.StoreProcessedEvent(ctx, *enriched, keep); err != nil {
-			metrics.RecordError("processor", "store")
-			return fmt.Errorf("store processed event: %w", err)
-		}
+	result := store.Result{
+		Alert:     *alert,
+		Forward:   alert.Outcome == models.OutcomeThreat || alert.Outcome == models.OutcomeUnanalyzed,
+		StreamIDs: streamIDs,
+	}
+	if !p.cfg.Forwarder.Enabled {
+		result.QueueLimit = unforwardedKeep
+	}
+	if alert.Outcome != models.OutcomeUnanalyzed { // the next attempt may succeed
+		result.Fingerprints, result.RepeatWindow = fingerprints, p.repeatWindow()
+	}
+	if err := p.store.SaveResult(ctx, result); err != nil {
+		metrics.RecordError("processor", "store")
+		return fmt.Errorf("store result: %w", err)
+	}
+
+	if result.Forward {
 		log.Infof("Stored processed event: %s (Severity: %s, Confidence: %.2f)",
-			enriched.ID, enriched.Severity, enriched.ConfidenceScore)
-		metrics.RecordEventProcessed(enriched.Severity, confidenceLevel(enriched.ConfidenceScore))
-
+			alert.ID, alert.Severity, alert.ConfidenceScore)
 		// If forwarder is not enabled, print the enriched event to standard output
 		if !p.cfg.Forwarder.Enabled {
-			prettyPrintEvent(enriched)
+			prettyPrintEvent(alert)
 		}
-	}
-
-	ids := make([]string, len(events))
-	for i, event := range events {
-		ids[i] = event.StreamID
-	}
-	if err := p.store.AcknowledgeEvents(ctx, ids); err != nil {
-		// The result is stored; a retry now would only duplicate it
-		log.Errorf("Failed to acknowledge events: %v", err)
-		metrics.RecordError("processor", "store")
 	}
 	metrics.RecordProcessingDuration("processor", time.Since(start).Seconds())
 	return nil
 }
 
-// analyze returns the enriched event to forward, or nil when there is none
+func (p *Processor) repeatWindow() time.Duration {
+	return time.Duration(p.cfg.ProcessorSettings.RepeatWindowMinutes) * time.Minute
+}
+
+// analyze has the AI judge the events. An error means that they can be tried again.
 func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
 	log := logger.Logger
 
-	var enriched *models.EnrichedEvent
+	var verdict *models.Verdict
 	var unanalyzable error
 	err := p.breaker.Execute(func() error {
 		var err error
-		enriched, err = p.ai.AnalyzeEvents(ctx, events)
+		verdict, err = p.ai.AnalyzeEvents(ctx, events)
 		if errors.Is(err, ai.ErrUnanalyzable) {
 			unanalyzable = err // specific to these events, not an outage
 			return nil
@@ -260,17 +319,32 @@ func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent) (*m
 		metrics.RecordError("processor", "unanalyzable")
 		return unanalyzedEvent(events), nil
 	}
-	if enriched == nil {
+
+	alert := &models.EnrichedEvent{
+		ID:              models.NewEventID(),
+		Outcome:         models.OutcomeThreat,
+		Summary:         verdict.Summary,
+		Reasoning:       verdict.Reasoning,
+		Severity:        verdict.Severity,
+		Recommendation:  verdict.Recommendation,
+		ConfidenceScore: verdict.Confidence,
+		OriginalEvents:  events,
+		CreatedAt:       time.Now().UTC(),
+	}
+	switch {
+	case !verdict.IsThreat:
+		alert.Outcome = models.OutcomeBenign
+		log.Infof("AI judged %d events benign (confidence %.2f): %s", len(events), verdict.Confidence, verdict.Summary)
 		metrics.RecordEventProcessed("None", "benign")
-		return nil, nil
+	case verdict.Confidence < p.cfg.ProcessorSettings.MinConfidenceScore:
+		alert.Outcome = models.OutcomeLowConfidence
+		log.Infof("Not forwarding %s threat, confidence %.2f is below %.2f: %s", verdict.Severity,
+			verdict.Confidence, p.cfg.ProcessorSettings.MinConfidenceScore, verdict.Summary)
+		metrics.RecordEventProcessed(verdict.Severity, "below_minimum")
+	default:
+		metrics.RecordEventProcessed(verdict.Severity, confidenceLevel(verdict.Confidence))
 	}
-	if enriched.ConfidenceScore < p.cfg.ProcessorSettings.MinConfidenceScore {
-		log.Infof("Skipping %s threat, confidence %.2f is below %.2f: %s", enriched.Severity,
-			enriched.ConfidenceScore, p.cfg.ProcessorSettings.MinConfidenceScore, enriched.Summary)
-		metrics.RecordEventProcessed(enriched.Severity, "below_minimum")
-		return nil, nil
-	}
-	return enriched, nil
+	return alert, nil
 }
 
 // unanalyzedEvent wraps events the AI could not judge, so that they still reach
@@ -278,11 +352,39 @@ func (p *Processor) analyze(ctx context.Context, events []models.FalcoEvent) (*m
 func unanalyzedEvent(events []models.FalcoEvent) *models.EnrichedEvent {
 	return &models.EnrichedEvent{
 		ID:             models.NewEventID(),
-		Summary:        fmt.Sprintf("AI analysis failed for %d events. First event: %s", len(events), events[0].Output),
+		Outcome:        models.OutcomeUnanalyzed,
+		Summary:        fmt.Sprintf("The AI analysis failed. Falco reported: %s", events[0].Output),
 		Severity:       models.SeverityFromPriority(events),
 		Recommendation: "Review the original events manually. The severity comes from the Falco priority.",
 		OriginalEvents: events,
 		CreatedAt:      time.Now().UTC(),
+	}
+}
+
+// describe fills in where the events happened
+func describe(alert *models.EnrichedEvent, workloadID string, events []models.FalcoEvent) {
+	alert.Workload = workloadID
+	alert.Cluster = events[0].Cluster
+	alert.RuleCounts = map[string]int{}
+	first := func(have, field string, event models.FalcoEvent) string {
+		if have != "" {
+			return have
+		}
+		return event.Field(field)
+	}
+	for _, event := range events {
+		alert.Namespace = first(alert.Namespace, "k8s.ns.name", event)
+		alert.Pod = first(alert.Pod, "k8s.pod.name", event)
+		alert.Container = first(alert.Container, "container.name", event)
+		alert.Image = first(alert.Image, "container.image.repository", event)
+		if event.Hostname != "" && !slices.Contains(alert.Nodes, event.Hostname) {
+			alert.Nodes = append(alert.Nodes, event.Hostname)
+		}
+		if !slices.Contains(alert.Rules, event.Rule) {
+			alert.Rules = append(alert.Rules, event.Rule)
+		}
+		alert.RuleCounts[event.Rule] += event.Occurrences()
+		alert.EventCount += event.Occurrences()
 	}
 }
 
@@ -307,6 +409,12 @@ func (p *Processor) reportStatus(ctx context.Context) {
 		metrics.RecordQueueSize("raw", float64(raw))
 		metrics.RecordQueueSize("enriched", float64(enriched))
 	}
+
+	oldest := time.Now().AddDate(0, 0, -p.cfg.History.RetentionDays)
+	if err := p.store.TrimAlerts(ctx, oldest, p.cfg.History.MaxAlerts); err != nil && ctx.Err() == nil {
+		logger.Logger.Errorf("Failed to remove old alerts: %v", err)
+		metrics.RecordError("processor", "store")
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) {
@@ -316,65 +424,43 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// extractWorkloadID returns the key that groups related events
+// extractWorkloadID returns the key that groups related events: the container or
+// pod they come from, or else the machine
 func extractWorkloadID(event models.FalcoEvent) string {
-	// For each field, both try direct access and check OutputFields map
+	prefix := event.Cluster + "/"
 
-	// Try to get container ID first
-	if containerID, ok := event.OutputFields["container.id"].(string); ok && containerID != "" {
-		return "container:" + containerID
+	container := event.Field("container.id")
+	if container == "host" {
+		// Falco reports this for every process outside a container
+		return prefix + "host:" + event.Hostname
+	}
+	if container != "" {
+		return prefix + "container:" + container
+	}
+	if pod := event.Field("k8s.pod.name"); pod != "" {
+		return prefix + "pod:" + event.Field("k8s.ns.name") + "/" + pod
+	}
+	if name := event.Field("container.name"); name != "" {
+		return prefix + "container:" + event.Hostname + "/" + name
+	}
+	if image := event.Field("container.image.repository"); image != "" {
+		return prefix + "image:" + image
 	}
 
-	// Next try container.image value which is sometimes available
-	if containerImage, ok := event.OutputFields["container.image.repository"].(string); ok && containerImage != "" {
-		return "container-image:" + containerImage
+	// Kubernetes audit events have no container, but someone who caused them
+	if user := event.Field("ka.user.name"); user != "" {
+		return prefix + "user:" + user
 	}
-
-	// Fall back to container name
-	if containerName, ok := event.OutputFields["container.name"].(string); ok && containerName != "" {
-		return "container:" + containerName
+	if event.Hostname != "" {
+		return prefix + "host:" + event.Hostname
 	}
-
-	// Check for any k8s pod info
-	if podName, ok := event.OutputFields["k8s.pod.name"].(string); ok && podName != "" {
-		return "pod:" + podName
+	if host := event.Field("host.name"); host != "" {
+		return prefix + "host:" + host
 	}
-
-	// If no container/pod info, check for process info that might group related events
-	if procName, ok := event.OutputFields["proc.name"].(string); ok && procName != "" {
-		if procCmdline, ok := event.OutputFields["proc.cmdline"].(string); ok && procCmdline != "" {
-			return "process:" + procName + ":" + truncateString(procCmdline, 20)
-		}
-		return "process:" + procName
+	if process := event.Field("proc.name"); process != "" {
+		return prefix + "process:" + process
 	}
-
-	// If no container info, try to get host info
-	if hostname, ok := event.OutputFields["host.name"].(string); ok && hostname != "" {
-		return "host:" + hostname
-	}
-
-	// If we can't find any identifiers, use a combination of fields as a last resort
-	if event.Rule != "" && event.Source != "" {
-		return "rule-source:" + event.Source + ":" + event.Rule
-	} else if event.Rule != "" {
-		return "rule:" + event.Rule
-	}
-
-	// Ultimate fallback - just use the first part of the output as a key
-	if event.Output != "" {
-		return "output:" + truncateString(event.Output, 30)
-	}
-
-	// Ultimate fallback
-	return "unknown:" + time.Now().Format("20060102-150405")
-}
-
-// Helper function to truncate strings
-func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen]
+	return prefix + "rule:" + event.Rule
 }
 
 // prettyPrintEvent prints an enriched event to standard output
