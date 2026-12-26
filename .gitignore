@@ -37,11 +37,6 @@ config-*.yaml
 !config-example.yaml
 values-custom.yaml
 
-# Helm values files
-deployments/helm/values-*.yaml
-!deployments/helm/values-example.yaml
-deployments/helm/my-values.yaml
-
 # Redis data
 dump.rdb
 *.rdb
@@ -52,3 +47,6 @@ dump.rdb
 # OS specific files
 .DS_Store
 Thumbs.db
+
+# Helm chart files
+deployments/helm/charts/*.tgz

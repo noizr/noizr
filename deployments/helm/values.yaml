@@ -120,6 +120,8 @@ forwarder:
 # Redis configuration
 redis:
   enabled: true
+  image:
+    repository: bitnamilegacy/redis
   architecture: standalone
   auth:
     enabled: true
