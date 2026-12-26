@@ -1,5 +1,6 @@
-// The console is noizr's web interface: the alert history, what runs in the
-// clusters with its known vulnerabilities, the tuning of Falco rules and the state of Falco in every cluster.
+// The console is noizr's web interface: the current risks and how they are
+// connected, the alert history, what runs in the clusters with its known
+// vulnerabilities, the tuning of Falco rules and the state of Falco in every cluster.
 package main
 
 import (
@@ -23,6 +24,7 @@ var webFiles embed.FS
 type Console struct {
 	store *store.RedisStore
 	cfg   *config.Config
+	risks riskFinder
 }
 
 func main() {
@@ -44,6 +46,10 @@ func (c *Console) register(router *mux.Router) {
 	api := router.PathPrefix("/api").Subrouter()
 	api.Use(c.requireUser)
 	api.HandleFunc("/me", c.handleMe).Methods("GET")
+	api.HandleFunc("/overview", c.handleOverview).Methods("GET")
+	api.HandleFunc("/risks", c.handleRisks).Methods("GET")
+	api.HandleFunc("/risks/{id}", c.handleRisk).Methods("GET")
+	api.HandleFunc("/map", c.handleMap).Methods("GET")
 	api.HandleFunc("/alerts", c.handleAlerts).Methods("GET")
 	api.HandleFunc("/alerts/{id}", c.handleAlert).Methods("GET")
 	api.HandleFunc("/alerts/{id}/status", c.handleAlertStatus).Methods("POST")
@@ -73,7 +79,7 @@ func protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy",
-			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-cache")

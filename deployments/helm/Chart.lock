@@ -4,6 +4,6 @@ dependencies:
   version: 22.0.7
 - name: noizr-agent
   repository: file://../helm-agent
-  version: 1.3.0
-digest: sha256:fcb1474e49fc339828f81f6bc47275c904f26e2f6324fc9a354a6dcfe72690e6
-generated: "2026-12-26T18:12:22.501957972Z"
+  version: 1.4.0
+digest: sha256:fa77956de20ffe87f2d369eab312ec6db9d82d73b4509377b75ffceaae75de74
+generated: "2026-12-26T18:35:27.726076Z"

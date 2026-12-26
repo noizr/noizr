@@ -1,7 +1,8 @@
 import { ago, api, h, notify, number, state } from './dom.js';
+import { learnClusters, scope } from './scope.js';
 import { counts, endOfLife, fixable, vulnerabilityTable } from './vulnerabilities.js';
 
-const filter = { cluster: '', show: '', q: '' };
+const filter = { show: '', q: '' };
 const shows = {
   '': 'Everything', both: 'Alerts and critical CVEs', alerts: 'With open alerts', vulnerable: 'With critical CVEs', machines: 'Machines',
 };
@@ -32,23 +33,20 @@ function createPage() {
   const items = h('ul', { class: 'items' });
   const detail = h('div', { class: 'detail' });
   const coverage = h('p', { class: 'muted small' });
-  const clusterSelect = h('select', { 'aria-label': 'Cluster', onchange: (e) => { filter.cluster = e.target.value; reload(); } },
-    h('option', { value: '' }, 'All clusters'));
   let typing;
   const element = h('div', { class: 'alerts' },
     h('div', { class: 'list' },
       h('div', { class: 'filters' },
-        h('input', {
-          type: 'search', placeholder: 'Search container, process, CVE…', 'aria-label': 'Search', value: filter.q, oninput: (event) => {
-            clearTimeout(typing);
-            const { value } = event.target;
-            typing = setTimeout(() => { filter.q = value; reload(); }, 250);
-          },
-        }),
         h('div', { class: 'row' },
+          h('input', {
+            type: 'search', placeholder: 'Search container, process, CVE…', 'aria-label': 'Search', value: filter.q, oninput: (event) => {
+              clearTimeout(typing);
+              const { value } = event.target;
+              typing = setTimeout(() => { filter.q = value; reload(); }, 250);
+            },
+          }),
           h('select', { 'aria-label': 'Show', onchange: (e) => { filter.show = e.target.value; reload(); } },
-            Object.entries(shows).map(([value, text]) => h('option', { value }, text))),
-          clusterSelect),
+            Object.entries(shows).map(([value, text]) => h('option', { value }, text)))),
         coverage),
       items),
     detail);
@@ -59,20 +57,16 @@ function createPage() {
 
   async function refresh() {
     const current = ++request;
-    const answer = await api('GET', `/targets?${new URLSearchParams(filter)}`);
+    const answer = await api('GET', `/targets?${new URLSearchParams({ ...filter, cluster: scope() })}`);
     if (current !== request) return;
 
     coverage.textContent = answer.containers
       ? `${number(answer.containers, 'container')}, ${answer.scanned === answer.containers ? 'all scanned for CVEs' : `${answer.scanned.toLocaleString('en')} scanned for CVEs`}`
       : '';
-    const options = [h('option', { value: '' }, 'All clusters'), ...answer.clusters.map((c) => h('option', { value: c }, c))];
-    if (options.length !== clusterSelect.options.length) {
-      clusterSelect.replaceChildren(...options);
-      clusterSelect.value = filter.cluster;
-    }
+    learnClusters(answer.clusters);
 
     const focused = items.contains(document.activeElement) && document.activeElement.getAttribute('href');
-    const filtered = filter.q || filter.cluster || filter.show;
+    const filtered = filter.q || scope() || filter.show;
     items.replaceChildren(...answer.targets.map(item),
       ...(answer.targets.length ? [] : [h('li', { class: 'empty' }, h('p', {}, filtered
         ? 'Nothing that runs matches these filters.'

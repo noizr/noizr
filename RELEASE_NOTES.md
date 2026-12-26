@@ -1,3 +1,24 @@
+# Noizr v1.4.0 - The console shows how findings are connected
+
+## New pages
+
+- **Overview.** It opens first and shows what is left of all events and CVEs: the risks that need you, the state of each cluster and the alerts of the last two weeks.
+- **Risks.** Alerts and critical CVEs that belong together are one entry, the most urgent first. A picture connects the cluster, workload, programs, CVEs and alerts.
+- **Map.** Everything behind the current risks in one picture. Select a box to see only what it is connected to.
+
+## The other pages
+
+- **A new look** for the whole console, dark by default, with a light theme.
+- **You choose the cluster once**, at the top, instead of on each page.
+
+## Before you upgrade
+
+- **The console opens the Overview** instead of the alerts. Links to alerts still work.
+- **Critical CVEs in running programs** are only found as risks if `processes.enabled` is set for the agent. Without it, they show up only for programs that alerted.
+- There is nothing to configure or migrate.
+
+---
+
 # Noizr v1.3.0 - Alerts, CVEs and processes in one view
 
 ## Containers and machines
