@@ -1,11 +1,34 @@
 # Default values for Noizr – Universal SOC AI Plugin
+
+# Global settings
+global:
+  imagePullSecrets: []
+  # - name: my-registry-secret
+
+# Metrics configuration
+metrics:
+  enabled: true
+  path: "/metrics"
+
+# Health check configuration
+health:
+  enabled: true
+  path: "/health"
+
+# Logging configuration
+logging:
+  level: "info"
+  format: "json"
+  output_path: ""
+
+# Receiver configuration
 receiver:
   name: noizr-receiver
   replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
-    tag: latest
-    pullPolicy: Always
+    repository: ghcr.io/noizr/noizr-receiver
+    tag: ""  # Defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
   service:
     type: ClusterIP
     port: 8080
@@ -16,14 +39,29 @@ receiver:
     requests:
       cpu: 100m
       memory: 128Mi
+  # Additional environment variables
+  env: []
+  # - name: ADDITIONAL_ENV
+  #   value: "value"
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
+  # Additional volume mounts
+  volumeMounts: []
+  # Additional volumes
+  volumes: []
 
+# Processor configuration. It always runs as a single replica, because events are
+# correlated in its memory.
 processor:
   name: noizr-processor
-  replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
-    tag: latest
-    pullPolicy: Always
+    repository: ghcr.io/noizr/noizr-processor
+    tag: ""  # Defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
   resources:
     limits:
       cpu: 1000m
@@ -34,14 +72,27 @@ processor:
   correlationTimeframeMinutes: 5
   minConfidenceScore: 0.7
   idleProcessingThresholdSeconds: 60
+  # Additional environment variables
+  env: []
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
+  # Additional volume mounts
+  volumeMounts: []
+  # Additional volumes
+  volumes: []
 
+# Forwarder configuration
 forwarder:
   name: noizr-forwarder
   replicaCount: 1
   image:
-    repository: ghcr.io/noizr/noizr
-    tag: latest
-    pullPolicy: Always
+    repository: ghcr.io/noizr/noizr-forwarder
+    tag: ""  # Defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
   resources:
     limits:
       cpu: 500m
@@ -53,9 +104,24 @@ forwarder:
   url: "https://webhook.site/your-webhook-id"
   authToken: ""
   retryCount: 3
+  # Additional environment variables
+  env: []
+  # Node selector for pod placement
+  nodeSelector: {}
+  # Affinity for pod placement
+  affinity: {}
+  # Tolerations for pod placement
+  tolerations: []
+  # Additional volume mounts
+  volumeMounts: []
+  # Additional volumes
+  volumes: []
 
+# Redis configuration
 redis:
   enabled: true
+  image:
+    repository: bitnamilegacy/redis
   architecture: standalone
   auth:
     enabled: true
@@ -64,32 +130,81 @@ redis:
     persistence:
       enabled: true
       size: 8Gi
-  image:
-    repository: bitnamilegacy/redis
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 512Mi
 
+# Application configuration
 config:
   server:
     port: 8080
   
   redis:
-    address: "noizr-redis-master:6379"
-    password: ""  # Will be set from Redis values
+    address: ""   # Defaults to the bundled Redis. Required if redis.enabled is false
+    password: ""  # Only for an external Redis
     db: 0
   
   openai:
-    api_key: ""  # Should be set via secret
-    model: "gpt-4"
-    temperature: 0.1
-    max_tokens: 1024
+    api_key: ""         # Required, unless existingSecret is set
+    existingSecret: ""  # Name of a secret that holds the key as "api-key"
+    base_url: ""        # For an OpenAI-compatible server instead of api.openai.com
+    model: "gpt-6-luna"
+    reasoning_effort: "low"  # Set to "" for models without reasoning
+    temperature: 0.1         # Only used when reasoning_effort is "" or "none"
+    max_tokens: 4096         # Limit for one reply, including reasoning
+    timeout: "60s"
     system_prompt: ""  # Uses default if not set
   
-  processor_settings:
-    correlation_timeframe_minutes: 10
-    min_confidence_score: 0.7
-    idle_processing_threshold_seconds: 60
-  
-  forwarder:
-    enabled: false
-    url: "https://example.com/webhook"
-    auth_token: ""
-    retry_count: 3 
+  # Circuit breaker configuration
+  circuit_breaker:
+    failure_threshold: 5
+    timeout: "30s"
+    success_threshold: 3
+
+# Monitoring configuration: a PodMonitor for the Prometheus Operator
+monitoring:
+  enabled: false
+  scrapeInterval: "30s"
+  scrapeTimeout: "10s"
+  additionalLabels: {}
+  # basicAuth:
+  #   secretName: monitoring-auth
+  # tlsConfig:
+  #   insecureSkipVerify: true
+
+# Autoscaling configuration
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 10
+  cpu:
+    targetAverageUtilization: 70
+  memory:
+    targetAverageUtilization: 80
+  scaleDown:
+    stabilizationWindowSeconds: 300
+    percent: 10
+    periodSeconds: 60
+  scaleUp:
+    stabilizationWindowSeconds: 60
+    percent: 100
+    periodSeconds: 15
+    pods: 4
+  customMetrics: []
+
+# Pod disruption budget
+podDisruptionBudget:
+  enabled: false
+  # Set one of the two. minAvailable wins if both are set.
+  minAvailable: 1
+  maxUnavailable: 0
+
+# Network policies
+networkPolicy:
+  enabled: false
+  ingressRules: []
+  egressRules: []

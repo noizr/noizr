@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/go-redis/redis/v8"
-	"noizr/pkg/logger"
-	"noizr/pkg/models"
 	"strings"
 	"time"
+
+	"github.com/go-redis/redis/v8"
+
+	"noizr/pkg/logger"
+	"noizr/pkg/models"
 )
 
 // RedisStore implements the event store using Redis
@@ -17,12 +19,15 @@ type RedisStore struct {
 }
 
 const (
-	rawEventsStream    = "noizr:events:raw"
-	processedEventsSet = "noizr:events:processed"
-	newEventsChannel   = "noizr:events:processed:new"
-	processorGroup     = "noizr:processor-group"
-	processorName      = "processor-1"  // Can be dynamic based on hostname
-	EnrichedEventsKey   = "noizr:enriched_events"
+	rawEventsStream = "noizr:events:raw"
+	processorGroup  = "noizr:processor-group"
+	// processorName is fixed so that a restarted processor finds the events its
+	// predecessor had read but not finished. It implies one processor at a time.
+	processorName     = "processor-1"
+	readBatchSize     = 100
+	EnrichedEventsKey = "noizr:enriched_events"
+	// forwardingKey holds enriched events that are being delivered
+	forwardingKey = "noizr:enriched_events:forwarding"
 )
 
 // NewRedisStore creates a new Redis store
@@ -32,23 +37,30 @@ func NewRedisStore(address, password string, db int) (*RedisStore, error) {
 		Password: password,
 		DB:       db,
 	})
-	
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	
+
 	if err := client.Ping(ctx).Err(); err != nil {
+		client.Close()
 		return nil, err
 	}
-	
+
 	// Create consumer group if it doesn't exist
 	// MKSTREAM creates the stream if it doesn't exist
 	err := client.XGroupCreateMkStream(ctx, rawEventsStream, processorGroup, "0").Err()
 	if err != nil && !strings.Contains(err.Error(), "BUSYGROUP") {
 		// BUSYGROUP means the group already exists, which is fine
+		client.Close()
 		return nil, fmt.Errorf("failed to create consumer group: %w", err)
 	}
-	
+
 	return &RedisStore{Client: client}, nil
+}
+
+// Ping checks that Redis answers
+func (s *RedisStore) Ping(ctx context.Context) error {
+	return s.Client.Ping(ctx).Err()
 }
 
 // AddRawEvent adds a raw event to the stream
@@ -57,8 +69,7 @@ func (s *RedisStore) AddRawEvent(ctx context.Context, event models.FalcoEvent) e
 	if err != nil {
 		return err
 	}
-	
-	// Add to Redis stream
+
 	return s.Client.XAdd(ctx, &redis.XAddArgs{
 		Stream: rawEventsStream,
 		Values: map[string]interface{}{
@@ -67,103 +78,152 @@ func (s *RedisStore) AddRawEvent(ctx context.Context, event models.FalcoEvent) e
 	}).Err()
 }
 
-// GetNewEvents retrieves new events from the stream using consumer group
-func (s *RedisStore) GetNewEvents(ctx context.Context) ([]models.FalcoEvent, error) {
-	// Read new events from the stream using consumer group
-	// The ">" special ID means "all messages that were not delivered to this consumer"
+// GetNewEvents waits up to block for events that no processor has read yet.
+// They stay pending in Redis until AcknowledgeEvents is called.
+func (s *RedisStore) GetNewEvents(ctx context.Context, block time.Duration) ([]models.FalcoEvent, error) {
+	events, _, err := s.readEvents(ctx, ">", block)
+	return events, err
+}
+
+// GetUnfinishedEvents returns the events that an earlier run of the processor
+// read but never acknowledged
+func (s *RedisStore) GetUnfinishedEvents(ctx context.Context) ([]models.FalcoEvent, error) {
+	var all []models.FalcoEvent
+	for lastID := "0"; ; {
+		events, next, err := s.readEvents(ctx, lastID, -1)
+		if err != nil {
+			return nil, err
+		}
+		if next == "" {
+			return all, nil
+		}
+		all = append(all, events...)
+		lastID = next
+	}
+}
+
+// readEvents reads one batch after the given stream ID and also returns the ID
+// of the last message in it, or "" when there was none
+func (s *RedisStore) readEvents(ctx context.Context, after string, block time.Duration) ([]models.FalcoEvent, string, error) {
 	streams, err := s.Client.XReadGroup(ctx, &redis.XReadGroupArgs{
 		Group:    processorGroup,
 		Consumer: processorName,
-		Streams:  []string{rawEventsStream, ">"},
-		Count:    10, // Process up to 10 events at a time
-		Block:    0,  // 0 means we'll wait indefinitely
+		Streams:  []string{rawEventsStream, after},
+		Count:    readBatchSize,
+		Block:    block,
 	}).Result()
-	
-	if err != nil && err != redis.Nil {
-		return nil, err
+	if err == redis.Nil {
+		return nil, "", nil
 	}
-	
-	// No new messages
-	if err == redis.Nil || len(streams) == 0 || len(streams[0].Messages) == 0 {
-		return nil, nil
+	if err != nil {
+		return nil, "", err
 	}
-	
-	events := make([]models.FalcoEvent, 0, len(streams[0].Messages))
-	for _, msg := range streams[0].Messages {
-		if data, ok := msg.Values["data"].(string); ok {
-			var event models.FalcoEvent
-			if err := json.Unmarshal([]byte(data), &event); err != nil {
-				logger.Logger.Errorf("Failed to unmarshal event: %v", err)
-				continue
-			}
-			event.StreamID = msg.ID // Store the stream ID for acknowledgment
-			events = append(events, event)
+	if len(streams) == 0 || len(streams[0].Messages) == 0 {
+		return nil, "", nil
+	}
+
+	messages := streams[0].Messages
+	events := make([]models.FalcoEvent, 0, len(messages))
+	var unreadable []string
+	for _, msg := range messages {
+		data, _ := msg.Values["data"].(string)
+		var event models.FalcoEvent
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			logger.Logger.Errorf("Discarding unreadable event %s: %v", msg.ID, err)
+			unreadable = append(unreadable, msg.ID)
+			continue
 		}
+		event.StreamID = msg.ID // Store the stream ID for acknowledgment
+		events = append(events, event)
 	}
-	
-	return events, nil
+	if err := s.AcknowledgeEvents(ctx, unreadable); err != nil {
+		logger.Logger.Errorf("Failed to discard unreadable events: %v", err)
+	}
+
+	return events, messages[len(messages)-1].ID, nil
 }
 
-// StoreProcessedEvent stores a processed/enriched event
-func (s *RedisStore) StoreProcessedEvent(ctx context.Context, event models.EnrichedEvent) error {
-	data, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	
-	// Store in Redis
-	return s.Client.LPush(ctx, EnrichedEventsKey, data).Err()
-}
-
-// GetProcessedEvent retrieves a processed event by ID
-func (s *RedisStore) GetProcessedEvent(ctx context.Context, id string) (*models.EnrichedEvent, error) {
-	data, err := s.Client.HGet(ctx, processedEventsSet, id).Result()
-	if err != nil {
-		return nil, err
-	}
-	
-	var event models.EnrichedEvent
-	if err := json.Unmarshal([]byte(data), &event); err != nil {
-		return nil, err
-	}
-	
-	return &event, nil
-}
-
-// AcknowledgeEvents acknowledges processed events
+// AcknowledgeEvents marks events as finished and removes them from the stream
 func (s *RedisStore) AcknowledgeEvents(ctx context.Context, streamIDs []string) error {
 	if len(streamIDs) == 0 {
 		return nil
 	}
-	
-	// Acknowledge processing of messages
-	return s.Client.XAck(ctx, rawEventsStream, processorGroup, streamIDs...).Err()
+
+	pipe := s.Client.TxPipeline()
+	pipe.XAck(ctx, rawEventsStream, processorGroup, streamIDs...)
+	pipe.XDel(ctx, rawEventsStream, streamIDs...)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// StoreProcessedEvent queues an enriched event for the forwarder. A keep above
+// zero limits the queue to that many of the newest events.
+func (s *RedisStore) StoreProcessedEvent(ctx context.Context, event models.EnrichedEvent, keep int64) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+
+	pipe := s.Client.TxPipeline()
+	pipe.LPush(ctx, EnrichedEventsKey, data)
+	if keep > 0 {
+		pipe.LTrim(ctx, EnrichedEventsKey, 0, keep-1)
+	}
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+// PopEnrichedEvent waits up to block for the oldest enriched event. The event is
+// kept aside until FinishForwarding or RequeueEnrichedEvent is called, so it
+// survives a crash in between.
+func (s *RedisStore) PopEnrichedEvent(ctx context.Context, block time.Duration) (string, error) {
+	raw, err := s.Client.BRPopLPush(ctx, EnrichedEventsKey, forwardingKey, block).Result()
+	if err == redis.Nil { // timeout
+		return "", nil
+	}
+	return raw, err
+}
+
+// FinishForwarding drops an event that was delivered
+func (s *RedisStore) FinishForwarding(ctx context.Context, raw string) error {
+	return s.Client.LRem(ctx, forwardingKey, 1, raw).Err()
+}
+
+// RequeueEnrichedEvent puts an undelivered event back, behind the waiting ones
+func (s *RedisStore) RequeueEnrichedEvent(ctx context.Context, raw string) error {
+	pipe := s.Client.TxPipeline()
+	pipe.LRem(ctx, forwardingKey, 1, raw)
+	pipe.LPush(ctx, EnrichedEventsKey, raw)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// RecoverForwarding requeues events that an earlier run of the forwarder took
+// but never finished delivering
+func (s *RedisStore) RecoverForwarding(ctx context.Context) error {
+	for {
+		err := s.Client.RPopLPush(ctx, forwardingKey, EnrichedEventsKey).Err()
+		if err == redis.Nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// QueueSizes returns how many raw and enriched events are waiting
+func (s *RedisStore) QueueSizes(ctx context.Context) (raw, enriched int64, err error) {
+	pipe := s.Client.Pipeline()
+	rawLen := pipe.XLen(ctx, rawEventsStream)
+	enrichedLen := pipe.LLen(ctx, EnrichedEventsKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, 0, err
+	}
+	return rawLen.Val(), enrichedLen.Val(), nil
 }
 
 // Close closes the Redis connection
 func (s *RedisStore) Close() error {
 	return s.Client.Close()
 }
-
-// Helper function to format time as Redis stream ID
-func formatRedisStreamID(t time.Time) string {
-	// Redis stream IDs should be in the format: millisecond timestamp-sequence
-	// For range queries, we just need the timestamp part
-	return fmt.Sprintf("%d", t.UnixMilli())
-}
-
-// PopEnrichedEvent blocks up to `block` duration waiting for a new enriched event
-func (r *RedisStore) PopEnrichedEvent(ctx context.Context, block time.Duration) (string, error) {
-	// BRPOP returns [key, value] or nil on timeout
-	res, err := r.Client.BRPop(ctx, block, EnrichedEventsKey).Result()
-	if err == redis.Nil { // timeout
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if len(res) != 2 {
-		return "", fmt.Errorf("unexpected BRPOP reply: %#v", res)
-	}
-	return res[1], nil
-} 

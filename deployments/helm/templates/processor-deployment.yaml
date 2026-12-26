@@ -3,41 +3,88 @@ kind: Deployment
 metadata:
   name: {{ .Values.processor.name }}
   labels:
+    {{- include "noizr.labels" . | nindent 4 }}
     app: {{ .Values.processor.name }}
 spec:
-  replicas: {{ .Values.processor.replicaCount }}
+  replicas: 1
+  # One processor at a time: events are correlated in memory
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: {{ .Values.processor.name }}
   template:
     metadata:
       labels:
+        {{- include "noizr.labels" . | nindent 8 }}
         app: {{ .Values.processor.name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "{{ .Values.metrics.enabled }}"
+        prometheus.io/port: "{{ .Values.config.server.port }}"
+        prometheus.io/path: "{{ .Values.metrics.path }}"
     spec:
+      {{- if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.global.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       containers:
       - name: processor
-        image: "{{ .Values.processor.image.repository }}:{{ .Values.processor.image.tag }}"
+        image: "{{ .Values.processor.image.repository }}:{{ .Values.processor.image.tag | default .Chart.AppVersion }}"
         imagePullPolicy: {{ .Values.processor.image.pullPolicy }}
         command: ["./processor"]
+        args:
+        - "--config"
+        - "/etc/noizr/config.yaml"
+        - "--log-level"
+        - "{{ .Values.logging.level }}"
+        ports:
+        - name: http
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
         resources:
           {{- toYaml .Values.processor.resources | nindent 12 }}
         env:
-        - name: NOIZR_LOG_LEVEL
-          value: "info"
-        - name: NOIZR_REDIS_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "redis.secretName" . }}
-              key: redis-password
+        {{- with include "noizr.redisPasswordEnv" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         - name: NOIZR_OPENAI_API_KEY
           valueFrom:
             secretKeyRef:
-              name: {{ include "openai.secretName" . }}
+              name: {{ include "noizr.openaiSecretName" . }}
               key: api-key
+        {{- if .Values.processor.env }}
+        {{- toYaml .Values.processor.env | nindent 8 }}
+        {{- end }}
+        {{- include "noizr.probes" . | nindent 8 }}
         volumeMounts:
         - name: config
           mountPath: /etc/noizr
+          readOnly: true
+        {{- if .Values.processor.volumeMounts }}
+        {{- toYaml .Values.processor.volumeMounts | nindent 8 }}
+        {{- end }}
       volumes:
       - name: config
         configMap:
-          name: {{ .Release.Name }}-config 
+          name: {{ .Release.Name }}-config
+      {{- if .Values.processor.volumes }}
+      {{- toYaml .Values.processor.volumes | nindent 6 }}
+      {{- end }}
+      {{- if .Values.processor.nodeSelector }}
+      nodeSelector:
+        {{- toYaml .Values.processor.nodeSelector | nindent 8 }}
+      {{- end }}
+      {{- if .Values.processor.affinity }}
+      affinity:
+        {{- toYaml .Values.processor.affinity | nindent 8 }}
+      {{- end }}
+      {{- if .Values.processor.tolerations }}
+      tolerations:
+        {{- toYaml .Values.processor.tolerations | nindent 8 }}
+      {{- end }} 

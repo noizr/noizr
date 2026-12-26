@@ -36,6 +36,20 @@ Noizr uses a microservices architecture with three main components that work tog
 4. High-confidence threats are stored as enriched events in a Redis list (`noizr:enriched_events`)
 5. The Alert Forwarder consumes events from the Redis list and forwards them to external systems (e.g., SIEMs, alerting platforms)
 
+## Docker Images
+
+Noizr provides separate Docker images for each component, following microservices best practices:
+
+- **`ghcr.io/noizr/noizr-receiver`** - Event Receiver service
+- **`ghcr.io/noizr/noizr-processor`** - AI Event Processor service  
+- **`ghcr.io/noizr/noizr-forwarder`** - Alert Forwarder service
+
+Each image contains only the necessary binary and runtime dependencies, providing:
+- Smaller attack surface
+- Faster deployments
+- Independent scaling
+- Better resource utilization
+
 ## Components
 
 ### Event Receiver
@@ -71,22 +85,23 @@ Redis Streams are used as the central event store, providing:
 
 - Time-ordered event storage
 - Efficient retrieval of events within a time window
-- Pub/Sub capabilities for notifying the forwarder
-- Persistence for processed events
+- Persistence for events that are waiting or in progress
 
 Key Redis structures used:
-- `noizr:events:raw` - Stream of raw security events
-- `noizr:events:processed` - Hash containing processed/enriched events
-- `noizr:events:processed:new` - Pub/Sub channel for new processed events
+- `noizr:events:raw` - Stream of raw security events that are not handled yet
+- `noizr:enriched_events` - List of enriched events waiting for the forwarder. Without a forwarder it keeps the newest 1000
+- `noizr:enriched_events:forwarding` - Enriched events being delivered
 
 ### Event Processor
 
 The AI-powered Event Processor analyzes security events to identify threats:
 
-- Runs on a configurable interval (default: 60 seconds)
-- Retrieves events within a correlation timeframe (default: 10 minutes)
+- Groups events by workload and analyzes a group once it has been idle for 60 seconds, has collected for 5 minutes, or holds 100 events
 - Uses OpenAI's GPT models to analyze events (extensible to other AI providers)
-- Applies confidence scoring to reduce false positives
+- Drops events the AI judges benign, and threats below `min_confidence_score`
+- Keeps events in Redis until they are handled, so an OpenAI outage or a restart delays alerts but does not lose them
+- Passes on events the AI cannot analyze with a confidence of 0 and a severity taken from the Falco priority
+- Runs as a single instance, because events are correlated in memory
 - Enriches events with summaries, severity ratings, and remediation recommendations
 
 The AI analysis uses a specialized prompt that instructs the model to:
@@ -100,7 +115,7 @@ Example of an enriched event:
 ```json
 {
   "id": "b78a4d2e1c06f952",
-  "original_events": [
+  "originalEvents": [
     {
       "output": "Suspicious process spawned in container (user=root command=sh container=webapp)",
       "priority": "Warning",
@@ -132,8 +147,8 @@ Example of an enriched event:
   "summary": "Possible container compromise and persistence mechanism via cron job backdoor",
   "severity": "Critical",
   "recommendation": "Immediately isolate the container, investigate the source of the compromise, verify image integrity, and review container privileges",
-  "created_at": "2023-11-10T14:54:00.123Z",
-  "confidence_score": 0.95
+  "createdAt": "2023-11-10T14:54:00.123Z",
+  "confidenceScore": 0.95
 }
 ```
 
@@ -141,10 +156,10 @@ Example of an enriched event:
 
 The Alert Forwarder delivers processed alerts to external systems:
 
-- Listens for newly processed events via Redis Pub/Sub
+- Takes enriched events from the Redis list
 - Forwards enriched events to a configurable webhook endpoint
 - Provides authentication via bearer tokens
-- Implements retry logic with exponential backoff
+- Retries with exponential backoff, then puts the event back in the queue. A webhook may receive the same event twice, so use its `id` to spot repeats
 - Can be disabled if not needed
 
 ## Setup and Deployment
@@ -170,22 +185,20 @@ The Alert Forwarder delivers processed alerts to external systems:
    cat > values-custom.yaml << EOF
    config:
      openai:
-       api_key: "your-openai-api-key"
-       model: "gpt-4"  # or gpt-3.5-turbo for lower cost
-       temperature: 0.1
-       max_tokens: 1024
-     
-     forwarder:
-       enabled: true
-       url: "https://your-webhook-endpoint.com"
-       auth_token: "your-webhook-auth-token"
-       retry_count: 3
-     
-     processor_settings:
-       correlation_timeframe_minutes: 5
-       min_confidence_score: 0.7
-       idle_processing_threshold_seconds: 60
-   
+       api_key: "your-openai-api-key"  # or existingSecret: a secret with the key "api-key"
+       model: "gpt-6-luna"
+
+   processor:
+     correlationTimeframeMinutes: 5
+     minConfidenceScore: 0.7
+     idleProcessingThresholdSeconds: 60
+
+   forwarder:
+     enabled: true
+     url: "https://your-webhook-endpoint.com"
+     authToken: "your-webhook-auth-token"
+     retryCount: 3
+
    receiver:
      replicaCount: 2
      service:
@@ -203,6 +216,7 @@ The Alert Forwarder delivers processed alerts to external systems:
 
 3. Install with Helm:
    ```bash
+   helm dependency update ./deployments/helm
    helm install noizr ./deployments/helm -f values-custom.yaml
    ```
 
@@ -246,31 +260,30 @@ If you're using an existing Redis instance:
 
 ### Docker Build and Push
 
-To build and push the Docker images:
+There is one image per component, selected with `--target`:
 
 ```bash
-# Build the image
-docker build -t your-registry.com/your-org/noizr:latest -f deployments/docker/Dockerfile .
+for c in receiver processor forwarder; do
+  docker build -f deployments/docker/Dockerfile --target $c -t your-registry.com/your-org/noizr-$c:dev .
+  docker push your-registry.com/your-org/noizr-$c:dev
+done
 
-# Push to your registry
-docker push your-registry.com/your-org/noizr:latest
-
-# Update Helm values to use your image
+# Update Helm values to use your images
 cat > values-image.yaml << EOF
 receiver:
   image:
-    repository: your-registry.com/your-org/noizr
-    tag: latest
+    repository: your-registry.com/your-org/noizr-receiver
+    tag: dev
 
 processor:
   image:
-    repository: your-registry.com/your-org/noizr
-    tag: latest
+    repository: your-registry.com/your-org/noizr-processor
+    tag: dev
 
 forwarder:
   image:
-    repository: your-registry.com/your-org/noizr
-    tag: latest
+    repository: your-registry.com/your-org/noizr-forwarder
+    tag: dev
 EOF
 
 # Apply the updated image values
@@ -291,7 +304,7 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `redis.address` | Redis server address | "noizr-redis-master:6379" |
+| `redis.address` | Redis server address | "localhost:6379" |
 | `redis.password` | Redis password | "" |
 | `redis.db` | Redis database index | 0 |
 
@@ -300,9 +313,12 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `openai.api_key` | OpenAI API key | "" |
-| `openai.model` | OpenAI model to use | "gpt-4" |
-| `openai.temperature` | Model temperature (randomness) | 0.1 |
-| `openai.max_tokens` | Maximum tokens in response | 1024 |
+| `openai.base_url` | Address of an OpenAI-compatible server | *OpenAI* |
+| `openai.model` | Model to use | "gpt-6-luna" |
+| `openai.reasoning_effort` | Reasoning effort. Leave empty for models without reasoning | "low" for the default model |
+| `openai.temperature` | Model temperature (randomness), used when `reasoning_effort` is empty or "none" | 0.1 |
+| `openai.max_tokens` | Maximum tokens in one response, including reasoning | 4096 |
+| `openai.timeout` | Time limit for one request | "60s" |
 | `openai.system_prompt` | Custom system prompt | *Built-in default* |
 
 ### Forwarder Configuration
@@ -365,7 +381,7 @@ For local development:
      db: 0
    openai:
      api_key: "your-openai-api-key"
-     model: "gpt-4"
+     model: "gpt-6-luna"
    processor_settings:
      correlation_timeframe_minutes: 5
      min_confidence_score: 0.7
@@ -378,13 +394,13 @@ For local development:
 3. Run the services (each in a separate terminal):
    ```bash
    # Run the receiver
-   go run cmd/receiver/main.go --config . --log-level debug
+   go run ./cmd/receiver --config config.yaml --log-level debug
    
    # Run the processor
-   go run cmd/processor/main.go --config . --log-level debug
+   go run ./cmd/processor --port 8081 --config config.yaml --log-level debug
    
    # Run the forwarder if needed
-   go run cmd/forwarder/main.go --config . --log-level debug
+   go run ./cmd/forwarder --port 8082 --config config.yaml --log-level debug
    ```
 
 ### Testing
@@ -446,12 +462,13 @@ To test the entire pipeline, including the AI processing and forwarding:
 
 ### Prometheus Metrics
 
-Noizr exposes Prometheus metrics on the `/metrics` endpoint, including:
+Every component serves Prometheus metrics on `/metrics` and its health on `/health`. With the Prometheus Operator, set `monitoring.enabled` to create a PodMonitor. The metrics include:
 
 - Event processing rates and latencies
 - AI analysis times
 - Error counts
 - Queue sizes
+- AI tokens used
 
 ### Logging
 
@@ -512,9 +529,7 @@ To restore:
 - Check if the correlation timeframe is too short
 
 **Problem**: AI analysis is too slow
-- Consider using a faster model (e.g., gpt-3.5-turbo instead of gpt-4)
-- Increase processor resources
-- Adjust the analysis interval
+- Lower `openai.reasoning_effort`, or use a faster model
 
 #### Forwarder Issues
 
@@ -532,10 +547,10 @@ You can check the Redis store directly to debug issues:
 kubectl exec -it noizr-redis-master-0 -- redis-cli
 
 # List raw events in the stream
-XRANGE noizr:events:raw - +
+XRANGE noizr:events:raw - +   # only events that are not handled yet
 
-# Check processed events
-HGETALL noizr:events:processed
+# Check enriched events waiting for the forwarder
+LRANGE noizr:enriched_events 0 -1
 ```
 
 ## Extending Noizr
@@ -616,7 +631,7 @@ For high-volume environments:
    - Set up proper eviction policies
 
 3. Process events in batches:
-   - Adjust the processor's analysis interval
+   - Raise `processor_settings.idle_processing_threshold_seconds` to group more events per request
    - Implement batch processing to reduce API calls
 
 ### Reducing AI Costs
@@ -695,7 +710,7 @@ Before running the test script, ensure:
 
 3. The processor component is running:
    ```bash
-   ./bin/processor --config ./my-config.yaml --log-level debug
+   ./bin/processor --port 8081 --config ./my-config.yaml --log-level debug
    ```
 
 #### Running the Test
@@ -739,10 +754,10 @@ make build
 
 # start the receiver & processor (debug for extra logs)
 ./bin/receiver  --config my-config.yaml --log-level debug &
-./bin/processor --config my-config.yaml --log-level debug &
+./bin/processor --port 8081 --config my-config.yaml --log-level debug &
 
 # start the forwarder **only if `forwarder.enabled: true`**
-./bin/forwarder --config my-config.yaml --log-level info &
+./bin/forwarder --port 8082 --config my-config.yaml --log-level info &
 ```
 
 ## Runtime architecture
@@ -753,7 +768,7 @@ Falco → receiver  (stores raw events in Redis stream)
         processor (correlates, calls OpenAI, writes enriched events to
                    Redis list `noizr:enriched_events`)
              ↓
-         forwarder (BRPOP on the list, HTTP-POSTs to your webhook)
+         forwarder (takes events from the list, HTTP-POSTs to your webhook)
 ```
 
 The processor will flush a workload batch when:
@@ -761,7 +776,7 @@ The processor will flush a workload batch when:
 * the correlation-window (`correlation_timeframe_minutes`) is reached **or**
 * no new events for `idle_processing_threshold_seconds`.
 
-Idle checks run every 10 s and include both "idle time" and "total time"
+Idle checks run every second and include both "idle time" and "total time"
 in the debug log line:  
 `IDLE CHECK: Workload … idle for 45s (threshold: 60s) | total 2m15s | events: 12`
 
@@ -770,9 +785,6 @@ in the debug log line:
 ### Install Noizr
 
 ```bash
-# Add the Bitnami repo for Redis dependency
-helm repo add bitnami https://charts.bitnami.com/bitnami
-
 # Install Noizr with custom values
 helm dependency update ./deployments/helm 
 helm upgrade --install noizr -n noizr --create-namespace ./deployments/helm -f values-custom.yaml
@@ -808,7 +820,7 @@ helm repo add falcosecurity https://falcosecurity.github.io/charts
 helm repo update
 
 # wait for the noizr deployment to be ready
-kubectl wait --for=condition=ready pod -l app=noizr -n noizr
+kubectl wait --for=condition=ready pod -l app.kubernetes.io/instance=noizr -n noizr
 
 helm upgrade --install eg falcosecurity/event-generator \
   --namespace noizr --create-namespace \
@@ -839,9 +851,9 @@ redis:
 
 openai:
   api_key: "<your-key>"
-  model: "gpt-4"
-  temperature: 0.1
-  max_tokens: 1024
+  model: "gpt-6-luna"
+  reasoning_effort: "low"
+  max_tokens: 4096
   # system_prompt: "optional custom prompt"
 
 # Forward every enriched event as JSON to an external HTTP endpoint.
@@ -885,8 +897,7 @@ run:
 
 You should see:
 * Receiver logs each Falco event.
-* Processor logs `🔔 IDLE THRESHOLD REACHED` (or `🔄 WINDOW COMPLETE`) followed by
-  `Stored processed event …`.
+* Processor logs `Stored processed event …` followed by `Processed workload …`.
 * Forwarder logs `forwarded event … (severity …)` and the webhook receives the JSON.
 
 ## Development
@@ -909,8 +920,11 @@ make dev-env-stop
 ### Building Docker Images
 
 ```bash
-# Build multi-architecture Docker image (linux/amd64, linux/arm64)
+# Build the images for this machine
 make docker-build
+
+# Build for linux/amd64 and linux/arm64, and push
+make docker-push
 ```
 
 ## Troubleshooting

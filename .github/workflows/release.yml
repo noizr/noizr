@@ -1,0 +1,273 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: Install dependencies
+        run: go mod download
+
+      - name: Run tests
+        run: go test -v -race -coverprofile=coverage.out ./...
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage.out
+          flags: unittests
+          name: codecov-umbrella
+
+      - name: Run linting
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l .)"
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            binary: receiver
+          - os: linux
+            arch: arm64
+            binary: receiver
+          - os: linux
+            arch: amd64
+            binary: processor
+          - os: linux
+            arch: arm64
+            binary: processor
+          - os: linux
+            arch: amd64
+            binary: forwarder
+          - os: linux
+            arch: arm64
+            binary: forwarder
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: Get version
+        id: version
+        run: |
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+          else
+            VERSION=${{ github.event.inputs.version }}
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+      - name: Get commit hash
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Get build date
+        id: date
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
+
+      - name: Build binary
+        run: |
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build \
+            -ldflags="-s -w -X noizr/pkg/version.Version=${VERSION} -X noizr/pkg/version.Commit=${{ steps.commit.outputs.commit }} -X noizr/pkg/version.Date=${{ steps.date.outputs.date }}" \
+            -o noizr-${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }} \
+            ./cmd/${{ matrix.binary }}
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: noizr-${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: noizr-${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}
+
+  docker:
+    name: Build and Push Docker Images
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get version
+        id: version
+        run: |
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+          else
+            VERSION=${{ github.event.inputs.version }}
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+      - name: Get commit hash
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Get build date
+        id: date
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images
+        run: |
+          for component in receiver processor forwarder; do
+            docker buildx build -f ./deployments/docker/Dockerfile \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg VERSION=${{ steps.version.outputs.version }} \
+              --build-arg COMMIT=${{ steps.commit.outputs.commit }} \
+              --build-arg DATE=${{ steps.date.outputs.date }} \
+              --target "$component" \
+              -t "$REGISTRY/noizr-$component:latest" \
+              -t "$REGISTRY/noizr-$component:${{ steps.version.outputs.version }}" \
+              --push .
+          done
+
+  helm:
+    name: Package Helm Chart
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get version
+        id: version
+        run: |
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+          else
+            VERSION=${{ github.event.inputs.version }}
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.12.0
+
+      - name: Package Helm chart
+        run: |
+          cd deployments/helm
+          helm dependency update
+          helm package . --version "${VERSION#v}" --app-version ${{ steps.version.outputs.version }}
+
+      - name: Upload Helm chart
+        uses: actions/upload-artifact@v4
+        with:
+          name: noizr-helm-chart
+          path: deployments/helm/noizr-*.tgz
+
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [build, docker, helm]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get version
+        id: version
+        run: |
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+          else
+            VERSION=${{ github.event.inputs.version }}
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: Noizr ${{ steps.version.outputs.version }}
+          body: |
+            ## 🎉 Noizr ${{ steps.version.outputs.version }} Release
+            
+            ### 📦 Binaries
+            This release includes pre-built binaries for Linux:
+            - Linux (amd64, arm64)
+            
+            ### 🐳 Docker Images
+            ```bash
+            docker pull ${{ env.REGISTRY }}/noizr-receiver:${{ steps.version.outputs.version }}
+            docker pull ${{ env.REGISTRY }}/noizr-processor:${{ steps.version.outputs.version }}
+            docker pull ${{ env.REGISTRY }}/noizr-forwarder:${{ steps.version.outputs.version }}
+            ```
+            
+            ### ☸️ Helm Chart
+            Download the `noizr-*.tgz` chart attached below, then:
+            ```bash
+            helm install noizr ./noizr-*.tgz --set config.openai.api_key=<your-key>
+            ```
+            
+            ### 📋 Release Notes
+            See [RELEASE_NOTES.md](https://github.com/${{ github.repository }}/blob/${{ steps.version.outputs.version }}/RELEASE_NOTES.md) for detailed information about this release.
+            
+            ### 🔗 Quick Start
+            ```bash
+            # Download binary
+            curl -L https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version }}/noizr-receiver-linux-amd64 -o noizr-receiver
+            chmod +x noizr-receiver
+            ./noizr-receiver --config config.yaml
+            ```
+          fail_on_unmatched_files: true
+          files: |
+            noizr-*-linux-*/noizr-*
+            noizr-helm-chart/*.tgz
+          draft: false
+          prerelease: false

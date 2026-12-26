@@ -1,0 +1,36 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "noizr.fullname" . }}
+  labels:
+    {{- include "noizr.labels" . | nindent 4 }}
+    {{- if .Values.monitoring.additionalLabels }}
+    {{- toYaml .Values.monitoring.additionalLabels | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "noizr.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+  - port: http
+    path: {{ .Values.metrics.path }}
+    interval: {{ .Values.monitoring.scrapeInterval | default "30s" }}
+    scrapeTimeout: {{ .Values.monitoring.scrapeTimeout | default "10s" }}
+    {{- if .Values.monitoring.basicAuth }}
+    basicAuth:
+      username:
+        name: {{ .Values.monitoring.basicAuth.secretName }}
+        key: username
+      password:
+        name: {{ .Values.monitoring.basicAuth.secretName }}
+        key: password
+    {{- end }}
+    {{- if .Values.monitoring.tlsConfig }}
+    tlsConfig:
+      {{- toYaml .Values.monitoring.tlsConfig | nindent 6 }}
+    {{- end }}
+  namespaceSelector:
+    matchNames:
+    - {{ .Release.Namespace }}
+{{- end }} 

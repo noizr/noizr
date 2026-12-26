@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+
+	"noizr/pkg/ai"
+	"noizr/pkg/circuitbreaker"
+	"noizr/pkg/config"
+	"noizr/pkg/models"
+	"noizr/pkg/store"
+)
+
+// fakeAI answers with a fixed confidence, or with err when set
+type fakeAI struct {
+	err        error
+	confidence float64
+	batches    []int
+}
+
+func (f *fakeAI) AnalyzeEvents(_ context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+	f.batches = append(f.batches, len(events))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &models.EnrichedEvent{ID: "id", Severity: "High", ConfidenceScore: f.confidence, OriginalEvents: events}, nil
+}
+
+func (f *fakeAI) Close() error { return nil }
+
+func newProcessor(t *testing.T, provider ai.Provider) *Processor {
+	t.Helper()
+	redisStore, err := store.NewRedisStore(miniredis.RunT(t).Addr(), "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Forwarder.Enabled = true
+	cfg.ProcessorSettings.MinConfidenceScore = 0.7
+	cfg.ProcessorSettings.CorrelationTimeframeMinutes = 5
+	cfg.ProcessorSettings.IdleProcessingThresholdSeconds = 60
+	return restarted(&Processor{store: redisStore, ai: provider, cfg: cfg})
+}
+
+// restarted returns a processor as it is after a restart: same Redis, no memory
+func restarted(p *Processor) *Processor {
+	return &Processor{store: p.store, ai: p.ai, cfg: p.cfg,
+		breaker: circuitbreaker.New(100, time.Minute, 1), workloads: map[string]*WorkloadEvents{}}
+}
+
+// receive puts n events of one container through Redis into the processor
+func receive(t *testing.T, p *Processor, n int) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < n; i++ {
+		event := models.FalcoEvent{Output: fmt.Sprint(i), Priority: "Critical",
+			OutputFields: map[string]interface{}{"container.id": "c1"}}
+		if err := p.store.AddRawEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for read := 0; read < n; {
+		events, err := p.store.GetNewEvents(ctx, time.Second)
+		if err != nil || len(events) == 0 {
+			t.Fatalf("read %d of %d events: %v", read, n, err)
+		}
+		read += len(events)
+		p.collect(events, time.Now())
+	}
+}
+
+func processIdle(p *Processor) {
+	p.processDue(context.Background(), time.Now().Add(time.Minute))
+}
+
+func expectQueues(t *testing.T, p *Processor, wantRaw, wantEnriched int64) {
+	t.Helper()
+	raw, enriched, err := p.store.QueueSizes(context.Background())
+	if err != nil || raw != wantRaw || enriched != wantEnriched {
+		t.Fatalf("queues: raw %d, enriched %d (err %v), want %d and %d", raw, enriched, err, wantRaw, wantEnriched)
+	}
+}
+
+func TestThreatIsQueuedAndEventsAreFinished(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9}
+	p := newProcessor(t, provider)
+	receive(t, p, 3)
+
+	p.processDue(context.Background(), time.Now())
+	expectQueues(t, p, 3, 0) // neither idle nor at the end of the window
+
+	processIdle(p)
+	expectQueues(t, p, 0, 1)
+	if len(p.workloads) != 0 || len(provider.batches) != 1 {
+		t.Fatalf("workloads %v, batches %v", p.workloads, provider.batches)
+	}
+}
+
+func TestLowConfidenceIsFiltered(t *testing.T) {
+	p := newProcessor(t, &fakeAI{confidence: 0.5})
+	receive(t, p, 1)
+	processIdle(p)
+	expectQueues(t, p, 0, 0)
+}
+
+func TestEventsSurviveOutageAndRestart(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9, err: errors.New("outage")}
+	p := newProcessor(t, provider)
+	receive(t, p, 250)
+	processIdle(p)
+	expectQueues(t, p, 250, 0)
+
+	p = restarted(p)
+	events, err := p.store.GetUnfinishedEvents(context.Background())
+	if err != nil || len(events) != 250 {
+		t.Fatalf("recovered %d events: %v", len(events), err)
+	}
+	p.collect(events, time.Now())
+	provider.err, provider.batches = nil, nil
+	for i := 0; i < 3; i++ {
+		processIdle(p)
+	}
+	expectQueues(t, p, 0, 3)
+	if fmt.Sprint(provider.batches) != "[100 100 50]" {
+		t.Fatalf("batches %v", provider.batches)
+	}
+}
+
+func TestUnanalyzableEventsArePassedOn(t *testing.T) {
+	p := newProcessor(t, &fakeAI{err: fmt.Errorf("%w: gibberish", ai.ErrUnanalyzable)})
+	receive(t, p, 2)
+	processIdle(p)
+	expectQueues(t, p, 0, 1)
+
+	raw, err := p.store.PopEnrichedEvent(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event models.EnrichedEvent
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Severity != "Critical" || event.ConfidenceScore != 0 || len(event.OriginalEvents) != 2 {
+		t.Fatalf("unexpected event %+v", event)
+	}
+}
+
+func TestQueueIsLimitedWithoutForwarder(t *testing.T) {
+	p := newProcessor(t, &fakeAI{})
+	for i := 0; i < 5; i++ {
+		if err := p.store.StoreProcessedEvent(context.Background(), models.EnrichedEvent{}, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectQueues(t, p, 0, 3)
+}

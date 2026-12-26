@@ -3,38 +3,85 @@ kind: Deployment
 metadata:
   name: {{ .Values.receiver.name }}
   labels:
+    {{- include "noizr.labels" . | nindent 4 }}
     app: {{ .Values.receiver.name }}
 spec:
   replicas: {{ .Values.receiver.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: {{ .Values.receiver.name }}
   template:
     metadata:
       labels:
+        {{- include "noizr.labels" . | nindent 8 }}
         app: {{ .Values.receiver.name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "{{ .Values.metrics.enabled }}"
+        prometheus.io/port: "{{ .Values.config.server.port }}"
+        prometheus.io/path: "{{ .Values.metrics.path }}"
     spec:
+      {{- if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.global.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
       containers:
       - name: receiver
-        image: "{{ .Values.receiver.image.repository }}:{{ .Values.receiver.image.tag }}"
+        image: "{{ .Values.receiver.image.repository }}:{{ .Values.receiver.image.tag | default .Chart.AppVersion }}"
         imagePullPolicy: {{ .Values.receiver.image.pullPolicy }}
         command: ["./receiver"]
+        args:
+        - "--config"
+        - "/etc/noizr/config.yaml"
+        - "--log-level"
+        - "{{ .Values.logging.level }}"
         ports:
-        - containerPort: {{ .Values.config.server.port }}
+        - name: http
+          containerPort: {{ .Values.config.server.port }}
+          protocol: TCP
         resources:
           {{- toYaml .Values.receiver.resources | nindent 12 }}
         env:
-        - name: NOIZR_LOG_LEVEL
-          value: "info"
-        - name: NOIZR_REDIS_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "redis.secretName" . }}
-              key: redis-password
+        {{- with include "noizr.redisPasswordEnv" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.receiver.env }}
+        {{- toYaml .Values.receiver.env | nindent 8 }}
+        {{- end }}
+        {{- include "noizr.probes" . | nindent 8 }}
         volumeMounts:
         - name: config
           mountPath: /etc/noizr
+          readOnly: true
+        {{- if .Values.receiver.volumeMounts }}
+        {{- toYaml .Values.receiver.volumeMounts | nindent 8 }}
+        {{- end }}
       volumes:
       - name: config
         configMap:
-          name: {{ .Release.Name }}-config 
+          name: {{ .Release.Name }}-config
+      {{- if .Values.receiver.volumes }}
+      {{- toYaml .Values.receiver.volumes | nindent 6 }}
+      {{- end }}
+      {{- if .Values.receiver.nodeSelector }}
+      nodeSelector:
+        {{- toYaml .Values.receiver.nodeSelector | nindent 8 }}
+      {{- end }}
+      {{- if .Values.receiver.affinity }}
+      affinity:
+        {{- toYaml .Values.receiver.affinity | nindent 8 }}
+      {{- end }}
+      {{- if .Values.receiver.tolerations }}
+      tolerations:
+        {{- toYaml .Values.receiver.tolerations | nindent 8 }}
+      {{- end }} 

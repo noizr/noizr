@@ -8,14 +8,19 @@ data:
       port: {{ .Values.config.server.port }}
 
     redis:
-      address: {{ .Values.config.redis.address }}
+      address: {{ include "noizr.redisAddress" . | quote }}
       db: {{ .Values.config.redis.db }}
       # password is injected via environment variable
 
     openai:
       model: {{ .Values.config.openai.model | quote }}
+      reasoning_effort: {{ .Values.config.openai.reasoning_effort | quote }}
+      {{- if .Values.config.openai.base_url }}
+      base_url: {{ .Values.config.openai.base_url | quote }}
+      {{- end }}
+      timeout: {{ .Values.config.openai.timeout | quote }}
       temperature: {{ .Values.config.openai.temperature }}
-      max_tokens: {{ .Values.config.openai.max_tokens }}
+      max_tokens: {{ int .Values.config.openai.max_tokens }}
       {{- if .Values.config.openai.system_prompt }}
       system_prompt: {{ .Values.config.openai.system_prompt | quote }}
       {{- end }}
@@ -30,6 +35,16 @@ data:
       enabled: {{ .Values.forwarder.enabled }}
       url: {{ .Values.forwarder.url | quote }}
       retry_count: {{ .Values.forwarder.retryCount }}
-      {{- if .Values.forwarder.authToken }}
-      auth_token: {{ .Values.forwarder.authToken | quote }}
-      {{- end }} 
+      # auth_token is injected via environment variable
+
+    metrics:
+      {{- toYaml .Values.metrics | nindent 6 }}
+
+    health:
+      {{- toYaml .Values.health | nindent 6 }}
+
+    circuit_breaker:
+      {{- toYaml .Values.config.circuit_breaker | nindent 6 }}
+
+    logging:
+      {{- toYaml .Values.logging | nindent 6 }} 
