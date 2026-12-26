@@ -89,6 +89,19 @@ type Desired struct {
 	Rules    json.RawMessage `json:"rules,omitempty"`
 }
 
+// Coverage is how much noizr sees of what runs in a cluster
+type Coverage struct {
+	// ScannerInstalled says whether Trivy Operator is there
+	ScannerInstalled bool `json:"scannerInstalled"`
+	Containers       int  `json:"containers"`
+	// Scanned containers run an image whose vulnerabilities are known
+	Scanned int `json:"scanned"`
+	Nodes   int `json:"nodes"`
+	// ProcessNodes report their processes
+	ProcessNodes int      `json:"processNodes"`
+	Problems     []string `json:"problems,omitempty"`
+}
+
 // Cluster is what noizr knows about a cluster
 type Cluster struct {
 	Name string `json:"name"`
@@ -101,7 +114,8 @@ type Cluster struct {
 	// Exceptions are the IDs of the exceptions in that revision
 	Exceptions []string `json:"exceptions"`
 	// Blocked maps exceptions that were taken back in this cluster to the reason
-	Blocked map[string]string `json:"blocked,omitempty"`
+	Blocked  map[string]string `json:"blocked,omitempty"`
+	Coverage *Coverage         `json:"coverage,omitempty"`
 	// Removable is false for the cluster that is set in the configuration
 	Removable bool `json:"removable"`
 

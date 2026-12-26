@@ -136,4 +136,4 @@ jobs:
             --set console.ingress.enabled=true --set receiver.ingress.enabled=true
           cd ../helm-agent
           helm lint . --set server.url=https://ci --set cluster=ci --set token=ci
-          helm template . --set server.url=https://ci --set cluster=ci --set token=ci --set falco.create=true
+          helm template . --set server.url=https://ci --set cluster=ci --set token=ci --set falco.create=true --set processes.enabled=true

@@ -4,19 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sirupsen/logrus"
 
 	"noizr/pkg/ai"
+	"noizr/pkg/inventory"
 	"noizr/pkg/models"
 )
 
 var events = []models.FalcoEvent{{Output: "shell in container", Priority: "Warning", Rule: "Terminal shell"}}
+
+var findings = &inventory.Findings{Image: "nginx:1.25", Counts: inventory.Counts{Critical: 2},
+	Involved: []inventory.Vulnerability{{ID: "CVE-2026-1", Severity: "Critical", Package: "bash", Installed: "5.1", Fixed: "5.2"}}}
 
 // analyze runs the provider against a server that answers with the given status
 // and message content, and returns the request the server saw
@@ -40,7 +46,7 @@ func analyze(t *testing.T, cfg Config, status int, content string) (*models.Verd
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 	cfg.APIKey, cfg.BaseURL, cfg.Timeout, cfg.MaxTokens = "key", server.URL, 5*time.Second, 100
-	event, err := New(cfg, log).AnalyzeEvents(context.Background(), events)
+	event, err := New(cfg, log).AnalyzeEvents(context.Background(), events, findings)
 	return event, err, request
 }
 
@@ -100,5 +106,15 @@ func TestTemperatureIsOmittedWhileReasoning(t *testing.T) {
 	_, err, request = analyze(t, Config{Model: "other-model", Temperature: 0.5}, 200, benign)
 	if _, sent := request["reasoning_effort"]; err != nil || sent || request["temperature"] != 0.5 {
 		t.Fatalf("err %v, request %v", err, request)
+	}
+}
+
+func TestRequestNamesVulnerabilities(t *testing.T) {
+	_, err, request := analyze(t, Config{Model: "m"}, 200, `{"is_threat":false,"confidence":1}`)
+	text := fmt.Sprint(request["messages"])
+	for _, want := range []string{"nginx:1.25", "2 critical", "CVE-2026-1 (Critical) in bash 5.1, fixed in 5.2", "not evidence of an attack"} {
+		if err != nil || !strings.Contains(text, want) {
+			t.Errorf("err %v, the request lacks %q: %s", err, want, text)
+		}
 	}
 }

@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"noizr/pkg/inventory"
 )
 
 // FalcoEvent represents a security event from Falco
@@ -60,6 +63,82 @@ func (e *FalcoEvent) Field(name string) string {
 		return ""
 	}
 	return s
+}
+
+// Place returns where the event happened
+func (e *FalcoEvent) Place() inventory.Place {
+	return inventory.Place{
+		ContainerID: e.Field("container.id"),
+		Namespace:   e.Field("k8s.ns.name"),
+		Pod:         e.Field("k8s.pod.name"),
+		Container:   e.Field("container.name"),
+		Repository:  e.Field("container.image.repository"),
+		Tag:         e.Field("container.image.tag"),
+	}
+}
+
+// OnMachine reports whether the event comes from a process outside of containers
+func (e *FalcoEvent) OnMachine() bool { return e.Field("container.id") == "host" }
+
+// Activity is a process that events are about
+type Activity struct {
+	inventory.Process
+	User string `json:"user,omitempty"`
+	// Parents are the processes that started it, the closest first
+	Parents []string `json:"parents,omitempty"`
+	Rules   []string `json:"rules"`
+	// Files are the files and connections it used
+	Files []string `json:"files,omitempty"`
+}
+
+const maxFiles = 10
+
+// Activities returns the processes that events are about. Processes with the same
+// program, command line and user are one.
+func Activities(events []FalcoEvent) []Activity {
+	activities := []Activity{}
+	byKey := map[[3]string]int{}
+	for i := range events {
+		e := &events[i]
+		process := inventory.Process{ContainerID: e.Field("container.id"), Name: e.Field("proc.name"),
+			Exe: e.Field("proc.exepath"), Cmdline: e.Field("proc.cmdline")}
+		if process.Name == "" && process.Exe == "" {
+			continue
+		}
+		key := [3]string{process.Exe + "|" + process.Name, process.Cmdline, e.Field("user.name")}
+		at, known := byKey[key]
+		if !known {
+			at = len(activities)
+			byKey[key] = at
+			process.UID, _ = strconv.Atoi(e.Field("user.uid"))
+			activity := Activity{Process: process, User: e.Field("user.name"), Rules: []string{}}
+			for _, field := range []string{"proc.pname", "proc.aname[2]", "proc.aname[3]", "proc.aname[4]"} {
+				if parent := e.Field(field); parent != "" {
+					activity.Parents = append(activity.Parents, parent)
+				}
+			}
+			activities = append(activities, activity)
+		}
+		a := &activities[at]
+		a.Count += e.Occurrences()
+		if !slices.Contains(a.Rules, e.Rule) {
+			a.Rules = append(a.Rules, e.Rule)
+		}
+		if file := e.Field("fd.name"); file != "" && len(a.Files) < maxFiles && !slices.Contains(a.Files, file) {
+			a.Files = append(a.Files, file)
+		}
+	}
+	return activities
+}
+
+// Programs returns the processes that events are about, to look for their flaws
+func Programs(events []FalcoEvent) []inventory.Process {
+	activities := Activities(events)
+	programs := make([]inventory.Process, len(activities))
+	for i := range activities {
+		programs[i] = activities[i].Process
+	}
+	return programs
 }
 
 // volatileFields differ between repeats of the same event
@@ -150,7 +229,12 @@ type EnrichedEvent struct {
 	Container string   `json:"container,omitempty"`
 	Image     string   `json:"image,omitempty"`
 	Nodes     []string `json:"nodes,omitempty"`
-	Rules     []string `json:"rules,omitempty"`
+	// Target is the container across restarts and replicas, or the machine
+	Target string `json:"target,omitempty"`
+	// Vulnerabilities are those of the image at the time of the alert, nil when it
+	// was not scanned
+	Vulnerabilities *inventory.Findings `json:"vulnerabilities,omitempty"`
+	Rules           []string            `json:"rules,omitempty"`
 	// RuleCounts splits the events of the analysis, without later repeats, by rule
 	RuleCounts map[string]int `json:"ruleCounts,omitempty"`
 	// EventCount counts repeats, which OriginalEvents holds only once

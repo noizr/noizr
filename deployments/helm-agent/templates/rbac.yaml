@@ -12,10 +12,14 @@ metadata:
   labels:
     {{- include "noizr-agent.labels" . | nindent 4 }}
 rules:
-# Falco pods, for the state of each node
+# The containers that run, and the Falco pods for the state of each node
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["list"]
+# The scan results of Trivy Operator
+- apiGroups: ["aquasecurity.github.io"]
+  resources: ["vulnerabilityreports"]
+  verbs: ["list", "get"]
 - apiGroups: ["instance.falcosecurity.dev"]
   resources: ["falcos"]
   verbs: ["list"]

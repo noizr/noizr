@@ -1,6 +1,7 @@
-// The agent runs in every cluster. It reports the state of Falco to noizr and
-// applies the approved rule exceptions through the Falco operator. It only makes
-// outgoing connections.
+// The agent runs in every cluster. It reports the state of Falco, the containers
+// and the vulnerabilities of their images to noizr and applies the approved rule
+// exceptions through the Falco operator. With agent.node set it reports the
+// processes of that machine instead. It only makes outgoing connections.
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"noizr/pkg/app"
@@ -60,12 +62,21 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to set up the connection to noizr: %v", err)
 	}
+	if cfg.Agent.Node != "" {
+		watchProcesses(cfg, client)
+		return
+	}
 	// Uses the pod's service account, or $KUBECONFIG outside a cluster
 	kubeConfig, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
 	if err != nil {
 		log.Fatalf("Failed to find the Kubernetes API: %v", err)
 	}
+	kubeConfig.QPS, kubeConfig.Burst = 20, 40 // the first round reads many reports
 	kube, err := dynamic.NewForConfig(kubeConfig)
+	if err != nil {
+		log.Fatalf("Failed to set up the Kubernetes client: %v", err)
+	}
+	kubeMetadata, err := metadata.NewForConfig(kubeConfig)
 	if err != nil {
 		log.Fatalf("Failed to set up the Kubernetes client: %v", err)
 	}
@@ -82,7 +93,11 @@ func main() {
 	}, nil)
 	go app.Serve(cfg, app.NewRouter(cfg, checker))
 
-	agent := &Agent{cluster: &Cluster{client: kube}, send: client.sync, now: time.Now}
+	cluster := &Cluster{client: kube}
+	// On its own, so that it never delays taking back exceptions that break Falco
+	go (&Inventory{cluster: cluster, metadata: kubeMetadata, post: client.post, reports: map[string]scanReport{}}).run(ctx)
+
+	agent := &Agent{cluster: cluster, send: client.sync, now: time.Now}
 	log.Infof("Reporting cluster %s to %s every %v", cfg.Agent.Cluster, cfg.Agent.ServerURL, cfg.Agent.Interval)
 	ticker := time.NewTicker(cfg.Agent.Interval)
 	defer ticker.Stop()
@@ -266,7 +281,7 @@ func newClient(cfg *config.Config) (*syncClient, error) {
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	return &syncClient{
-		url:     strings.TrimSuffix(cfg.Agent.ServerURL, "/") + fleet.SyncPath,
+		url:     strings.TrimSuffix(cfg.Agent.ServerURL, "/"),
 		cluster: cfg.Agent.Cluster,
 		token:   cfg.Agent.Token,
 		http:    &http.Client{Timeout: 20 * time.Second, Transport: transport},
@@ -274,31 +289,42 @@ func newClient(cfg *config.Config) (*syncClient, error) {
 }
 
 func (c *syncClient) sync(ctx context.Context, report *fleet.Report) (*fleet.Desired, error) {
-	body, err := json.Marshal(report)
-	if err != nil {
+	var desired fleet.Desired
+	if err := c.post(ctx, fleet.SyncPath, report, &desired); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	return &desired, nil
+}
+
+// post sends a request to noizr and reads the answer into out, unless that is nil
+func (c *syncClient) post(ctx context.Context, path string, in, out interface{}) error {
+	body, err := json.Marshal(in)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+path, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth(c.cluster, c.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerSize))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("noizr answered with status %d: %.200s", resp.StatusCode, answer)
+		return fmt.Errorf("noizr answered with status %d: %.200s", resp.StatusCode, answer)
 	}
-	var desired fleet.Desired
-	if err := json.Unmarshal(answer, &desired); err != nil {
-		return nil, fmt.Errorf("unreadable answer from noizr: %w", err)
+	if out == nil {
+		return nil
 	}
-	return &desired, nil
+	if err := json.Unmarshal(answer, out); err != nil {
+		return fmt.Errorf("unreadable answer from noizr: %w", err)
+	}
+	return nil
 }

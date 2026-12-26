@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -64,6 +65,24 @@ func TestDeliversAfterRetries(t *testing.T) {
 	}
 	if raw := pop(t, f); raw != "" {
 		t.Fatalf("delivered event is still queued: %s", raw)
+	}
+}
+
+func TestSendsOCSF(t *testing.T) {
+	f, _ := setup(t, 0)
+	var got map[string]interface{}
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer webhook.Close()
+	f.cfg.Forwarder.URL = webhook.URL
+	f.cfg.Forwarder.Format = config.FormatOCSF
+
+	f.handle(context.Background(), pop(t, f))
+	if got["class_uid"] != 2004.0 {
+		t.Fatalf("sent %v", got)
 	}
 }
 

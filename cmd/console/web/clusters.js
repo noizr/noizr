@@ -20,7 +20,7 @@ export function clustersPage() {
 }
 
 function card(cluster, refresh) {
-  const { report } = cluster;
+  const { report, coverage } = cluster;
   const connected = cluster.lastSync && Date.now() - new Date(cluster.lastSync) < staleAfter;
   const down = (report?.nodes || []).filter((n) => !n.ready);
   const versions = [...new Set((report?.nodes || []).map((n) => n.version).filter(Boolean))].sort();
@@ -46,6 +46,8 @@ function card(cluster, refresh) {
       ['Falco version', versions.join(', ') || 'unknown'],
       ['Managed by', report && (report.operatorInstalled ? 'Falco operator' : 'Other means')],
       ['Exceptions', report && tuningText(cluster)],
+      ['Containers', coverage.containers > 0 && `${coverage.containers.toLocaleString('en')}, ${coverage.scanned.toLocaleString('en')} scanned for CVEs`],
+      ['Processes', coverage.nodes > 0 && (coverage.processNodes ? `From ${coverage.processNodes} of ${number(coverage.nodes, 'node')}` : 'Only from alerts')],
       ['Last alert', ago(cluster.lastEvent)],
       ['Last agent report', ago(cluster.lastSync)],
     ].filter(([, value]) => value).map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, value)))),
@@ -53,7 +55,9 @@ function card(cluster, refresh) {
     report && !report.operatorInstalled && h('p', { class: 'callout' }, 'Rule exceptions need the ',
       h('a', { href: 'https://falco.org/docs/setup/operator/', target: '_blank', rel: 'noreferrer' }, 'Falco operator'),
       '. Without it, this page shows only the Falco pods.'),
-    (report?.problems || []).map((p) => h('p', { class: 'callout warn' }, p)),
+    coverage.containers > 0 && !coverage.scannerInstalled && h('p', { class: 'callout' }, 'To see the CVEs of the images, install ',
+      h('a', { href: 'https://github.com/aquasecurity/trivy-operator', target: '_blank', rel: 'noreferrer' }, 'Trivy Operator'), '.'),
+    [...(report?.problems || []), ...(coverage.problems || [])].map((p) => h('p', { class: 'callout warn' }, p)),
     (report?.instances || []).filter((i) => i.message).map((i) => h('p', { class: 'callout warn' }, `${i.namespace}/${i.name}: ${i.message}`)),
     report?.tuning.state === 'error' && h('p', { class: 'callout bad' }, report.tuning.message),
     report?.nodes.length > 0 && h('details', { id: id('nodes'), open: down.length > 0 }, h('summary', {}, number(report.nodes.length, 'node')),
@@ -108,11 +112,17 @@ function instructions({ name, token }, close) {
 helm upgrade --install falco-operator falcosecurity/falco-operator \\
   --namespace falco-operator --create-namespace --wait
 
+helm repo add aqua https://aquasecurity.github.io/helm-charts/
+helm upgrade --install trivy-operator aqua/trivy-operator \\
+  --namespace trivy-system --create-namespace \\
+  --set trivy.additionalVulnerabilityReportFields="Target\\,Class\\,PackagePath"
+
 helm upgrade --install noizr-agent ./deployments/helm-agent \\
   --namespace falco --create-namespace \\
   --set server.url=https://<address of the noizr receiver> \\
   --set cluster=${name} \\
   --set token=${token} \\
+  --set processes.enabled=true \\
   --set falco.create=true`;
   const copy = h('button', {
     type: 'button',
@@ -129,7 +139,8 @@ helm upgrade --install noizr-agent ./deployments/helm-agent \\
   const text = h('pre', {}, command);
   return h('form', { onsubmit: (event) => { event.preventDefault(); close(); } },
     h('div', {}, h('h2', {}, `Connect ${name}`),
-      h('p', {}, 'Run this in the new cluster, from a copy of the noizr repository. It installs Falco, its operator and the noizr agent. Leave out ', h('code', {}, 'falco.create'), ' if Falco is already there.')),
+      h('p', {}, 'Run this in the new cluster, from a copy of the noizr repository. It installs Falco, Trivy Operator and the noizr agent. Leave out ', h('code', {}, 'falco.create'),
+        ' if Falco is already there, and ', h('code', {}, 'processes.enabled'), ' if noizr should not see all processes: it runs with extra rights on every node for that.')),
     text,
     h('p', { class: 'callout warn' }, 'Copy it now. The token is not shown again. Use an https address, because the token is sent with every request.'),
     h('footer', {}, copy, h('button', { class: 'primary' }, 'Done')));

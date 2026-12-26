@@ -58,6 +58,7 @@ forwarder:
   url: "https://webhook.site/your-webhook-id"
   auth_token: ""
   retry_count: 3
+  format: noizr  # or ocsf
 
 # Processor settings
 processor_settings:

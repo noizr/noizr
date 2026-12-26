@@ -1,3 +1,30 @@
+# Noizr v1.3.0 - Alerts, CVEs and processes in one view
+
+## Containers and machines
+
+- **New Runtime page.** It lists every container and machine with its open alerts, processes and CVEs, the most urgent first. Search for a CVE to see where it runs.
+- **CVEs come from Trivy Operator**, which you install in each cluster. Noizr has no scanner of its own.
+- **Running processes**, in containers and directly on the machines, if you set `processes.enabled` for the agent.
+
+## Alerts
+
+- **Each alert shows its processes**, what started them, and the CVEs of the image. Those in the programs that alerted come first.
+- **The AI knows the CVEs** and considers whether the events fit the exploitation of one.
+
+## Export
+
+- **OCSF.** With `forwarder.format: ocsf`, the forwarder sends Detection Findings of the Open Cybersecurity Schema Framework 1.8.0.
+
+## Before you upgrade
+
+- **The agent reports more.** It sends the names, images and nodes of all running containers to noizr, and may read `vulnerabilityreports`.
+- **`processes.enabled` is off by default.** It runs one more pod on every node, as root, in the machine's process namespace and with the capability `SYS_PTRACE`.
+- **CVEs of the image are part of the AI request**, so a request can be longer.
+- **Webhook messages have more fields**: `target` and `vulnerabilities`. The existing ones did not change.
+- Noizr was tested with Trivy Operator 0.37.0. Its resources are `v1alpha1`, so a new version can require an update of noizr.
+
+---
+
 # Noizr v1.2.0 - Web console and central Falco management
 
 ## Alerts

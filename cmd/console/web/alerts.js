@@ -1,5 +1,7 @@
 import { action, ago, api, h, notify, number, state } from './dom.js';
 import { draftException } from './exceptions.js';
+import { targetLink } from './runtime.js';
+import { counts, endOfLife, fixable, vulnerabilityTable } from './vulnerabilities.js';
 
 const pageSize = 50;
 const tabs = { review: 'To review', dismissed: 'Held back', reviewed: 'Reviewed', all: 'All' };
@@ -104,6 +106,7 @@ function createPage() {
     h('span', { class: 'meta' },
       h('span', { class: 'severity' }, verdictLabel(alert)),
       h('span', {}, place(alert)),
+      alert.vulnerabilities?.counts.critical > 0 && h('span', { class: 'tag' }, number(alert.vulnerabilities.counts.critical, 'critical CVE')),
       alert.eventCount > 1 && h('span', {}, `×${alert.eventCount.toLocaleString('en')}`),
       ago(alert.lastSeen))));
   }
@@ -129,7 +132,7 @@ function createPage() {
     }
   }
 
-  function article({ alert, suggestions }) {
+  function article({ alert, suggestions, processes, running }) {
     const setStatus = (status, text) => action(async () => {
       await api('POST', `/alerts/${alert.id}/status`, { status });
       notify(text);
@@ -159,9 +162,12 @@ function createPage() {
       alert.recommendation && h('section', {}, h('h2', {}, 'What to do'), h('p', { class: 'prose' }, alert.recommendation)),
       h('dl', { class: 'facts' }, [
         ['Cluster', alert.cluster], [alert.nodes?.length > 1 ? 'Nodes' : 'Node', alert.nodes?.join(', ')], ['Namespace', alert.namespace],
-        ['Pod', alert.pod], ['Container', alert.container], ['Image', alert.image],
+        ['Pod', alert.pod], ['Container', alert.container && alert.container !== 'host' && running
+          ? h('a', { href: targetLink(alert.cluster, alert.target) }, alert.container) : alert.container], ['Image', alert.image],
         ['First seen', ago(alert.createdAt)], ['Last seen', ago(alert.lastSeen)],
       ].filter(([, value]) => value && value !== 'host').map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, value)))),
+      processList(processes),
+      findingsSection(alert, running),
       h('section', {},
         h('h2', {}, `Falco reported ${number(alert.eventCount, 'event')}`),
         alert.originalEvents.length < alert.eventCount && h('p', { class: 'muted small' }, 'Repeats of the same event are shown once.'),
@@ -170,6 +176,32 @@ function createPage() {
 
   open();
   return { element, refresh, open };
+}
+
+// processList shows who did it: the program, what started it and what it touched
+function processList(processes) {
+  return processes.length > 0 && h('section', {}, h('h2', {}, processes.length > 1 ? 'Processes' : 'Process'),
+    processes.map((p) => h('div', { class: 'process' },
+      h('div', {}, (p.parents || []).toReversed().map((parent) => [h('span', { class: 'muted' }, parent), h('span', { class: 'muted', 'aria-label': 'started' }, ' › ')]),
+        h('strong', {}, p.name), p.user && h('span', { class: 'muted' }, ` as ${p.user}`)),
+      h('div', { class: 'mono' }, p.cmdline || p.exe),
+      p.files && h('div', { class: 'muted small mono' }, p.files.join(', ')))));
+}
+
+function findingsSection(alert, running) {
+  const found = alert.vulnerabilities;
+  if (!found) {
+    return alert.container && alert.container !== 'host' && h('section', {}, h('h2', {}, 'CVEs in the image'),
+      h('p', { class: 'muted' }, 'There is no scan of this image.'));
+  }
+  return h('section', {}, h('h2', {}, 'CVEs in the image'),
+    h('p', {}, counts(found.counts), ' ', h('span', { class: 'muted' }, fixable(found), ' Scanned ', ago(found.scannedAt), '.')),
+    endOfLife(found),
+    found.involved.length > 0
+      ? [h('h3', {}, 'In the programs of this alert'), vulnerabilityTable(found.involved)]
+      : found.others.length > 0 && h('p', { class: 'muted' }, 'None was found in the programs of this alert. The libraries they load can still have some.'),
+    found.others.length > 0 && h('details', {}, h('summary', {}, 'Most urgent in the rest of the image'), vulnerabilityTable(found.others)),
+    running && h('p', {}, h('a', { href: targetLink(alert.cluster, alert.target) }, 'Everything about this container')));
 }
 
 function verdictLabel(alert) {
