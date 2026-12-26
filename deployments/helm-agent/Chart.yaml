@@ -2,5 +2,5 @@ apiVersion: v2
 name: noizr-agent
 description: Connects the Falco of a cluster to noizr
 type: application
-version: 1.3.0
-appVersion: "v1.3.0"  # Also the default image tag
+version: 1.4.0
+appVersion: "v1.4.0"  # Also the default image tag

@@ -53,6 +53,8 @@ type target struct {
 	processes  []inventory.Process
 	alerts     []models.Alert
 	imageKeys  []string
+	// scans are those of imageKeys
+	scans map[string]inventory.Summary
 }
 
 // compareUrgency orders targets: those under attack first, then the most vulnerable
@@ -110,6 +112,10 @@ func (c *Console) loadTargets(ctx context.Context, cluster string, alerts []mode
 		t.Nodes = appendNew(t.Nodes, container.Node)
 		if summary, scanned := summaries[container.ImageKey]; scanned && !slices.Contains(t.imageKeys, container.ImageKey) {
 			t.imageKeys = append(t.imageKeys, container.ImageKey)
+			if t.scans == nil {
+				t.scans = map[string]inventory.Summary{}
+			}
+			t.scans[container.ImageKey] = summary
 			if t.Scan == nil || summary.Counts.Compare(t.Scan.Counts) > 0 {
 				t.Scan = &summary
 			}

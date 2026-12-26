@@ -1,6 +1,7 @@
 import { action, ago, api, h, notify, number, state } from './dom.js';
 import { draftException } from './exceptions.js';
 import { targetLink } from './runtime.js';
+import { learnClusters, scope } from './scope.js';
 import { counts, endOfLife, fixable, vulnerabilityTable } from './vulnerabilities.js';
 
 const pageSize = 50;
@@ -12,7 +13,7 @@ const statuses = {
   false_positive: ['', 'False positive'],
   resolved: ['good', 'Resolved'],
 };
-const filter = { view: 'review', cluster: '', severity: '', q: '' };
+const filter = { view: 'review', severity: '', q: '' };
 const emptyText = {
   review: 'Nothing to review. Alerts the AI takes for a threat show up here.',
   dismissed: 'The AI has not held back any alerts. Those it takes for harmless, or is not sure about, are listed here instead of being sent out.',
@@ -41,8 +42,7 @@ function createPage() {
   const items = h('ul', { class: 'items' });
   const detail = h('div', { class: 'detail' });
 
-  const clusterSelect = h('select', { 'aria-label': 'Cluster', onchange: change('cluster') }, h('option', { value: '' }, 'All clusters'));
-  const severitySelect = h('select', { 'aria-label': 'Severity', onchange: change('severity') },
+  const severitySelect = h('select', { 'aria-label': 'Severity', onchange: (e) => { filter.severity = e.target.value; reload(); } },
     h('option', { value: '' }, 'All severities'), severities.map((s) => h('option', { value: s }, s)));
   let typing;
   const search = h('input', {
@@ -54,12 +54,8 @@ function createPage() {
   });
   const element = h('div', { class: 'alerts' },
     h('div', { class: 'list' },
-      h('div', { class: 'filters' }, tabRow, search, h('div', { class: 'row' }, clusterSelect, severitySelect)), items),
+      h('div', { class: 'filters' }, tabRow, h('div', { class: 'row' }, search, severitySelect)), items),
     detail);
-
-  function change(name) {
-    return (event) => { filter[name] = event.target.value; reload(); };
-  }
 
   function reload() {
     shown = pageSize;
@@ -71,7 +67,7 @@ function createPage() {
     const alerts = [];
     let answer;
     do { // the server limits how many it returns at once
-      answer = await api('GET', `/alerts?${new URLSearchParams({ ...filter, offset: alerts.length, limit: 200 })}`);
+      answer = await api('GET', `/alerts?${new URLSearchParams({ ...filter, cluster: scope(), offset: alerts.length, limit: 200 })}`);
       alerts.push(...answer.alerts);
     } while (answer.alerts.length && alerts.length < Math.min(shown, answer.total));
     if (current !== request) return;
@@ -80,14 +76,10 @@ function createPage() {
       'aria-pressed': String(filter.view === view), onclick: () => { filter.view = view; reload(); },
     }, name, h('span', { class: 'count' }, (answer.counts[view] || 0).toLocaleString('en')))));
 
-    const options = [h('option', { value: '' }, 'All clusters'), ...answer.clusters.map((c) => h('option', { value: c }, c || '(none)'))];
-    if (options.length !== clusterSelect.options.length) {
-      clusterSelect.replaceChildren(...options);
-      clusterSelect.value = filter.cluster;
-    }
+    learnClusters(answer.clusters);
 
     const focused = items.contains(document.activeElement) && document.activeElement.getAttribute('href');
-    const filtered = filter.q || filter.cluster || filter.severity;
+    const filtered = filter.q || scope() || filter.severity;
     items.replaceChildren(...alerts.slice(0, shown).map(item),
       ...(alerts.length ? [] : [h('li', { class: 'empty' }, h('p', {}, filtered ? 'No alert matches these filters.' : emptyText[filter.view]))]),
       ...(answer.total > shown ? [h('li', { class: 'more' }, h('button', {

@@ -185,6 +185,7 @@ func (c *Console) handleAlertStatus(w http.ResponseWriter, r *http.Request) {
 		storeError(w, "update alert", err)
 		return
 	}
+	c.risks.forget()
 	logger.Logger.Infof("%s marked alert %s as %s", userOf(r), id, body.Status)
 	writeJSON(w, struct{}{})
 }
@@ -480,6 +481,7 @@ func (c *Console) handleRemoveCluster(w http.ResponseWriter, r *http.Request) {
 		storeError(w, "remove cluster", err)
 		return
 	}
+	c.risks.forget()
 	logger.Logger.Infof("%s removed cluster %s", userOf(r), name)
 	writeJSON(w, struct{}{})
 }

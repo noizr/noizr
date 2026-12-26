@@ -19,23 +19,25 @@ export function clustersPage() {
   return { element: list, refresh };
 }
 
+// clusterStatus says how Falco is doing in a cluster
+export function clusterStatus({ report, lastSync }) {
+  const down = (report?.nodes || []).filter((n) => !n.ready);
+  if (!lastSync) return ['wait', 'No agent has connected'];
+  if (Date.now() - new Date(lastSync) >= staleAfter) return ['bad', 'The agent is not reporting'];
+  if (down.length) return ['bad', `Falco is down on ${number(down.length, 'node')}`];
+  if (!report?.nodes.length) return ['wait', 'Falco is not installed'];
+  return ['good', `Falco is running on ${number(report.nodes.length, 'node')}`];
+}
+
 function card(cluster, refresh) {
   const { report, coverage } = cluster;
-  const connected = cluster.lastSync && Date.now() - new Date(cluster.lastSync) < staleAfter;
   const down = (report?.nodes || []).filter((n) => !n.ready);
   const versions = [...new Set((report?.nodes || []).map((n) => n.version).filter(Boolean))].sort();
   const artifacts = (report?.artifacts || []).filter((a) => a.installed !== 'True');
   const id = (part) => `${part}-${cluster.name}`;
 
-  let status;
-  if (!cluster.lastSync) status = state('wait', 'No agent has connected');
-  else if (!connected) status = state('bad', 'The agent is not reporting');
-  else if (down.length) status = state('bad', `Falco is down on ${number(down.length, 'node')}`);
-  else if (!report.nodes.length) status = state('wait', 'Falco is not installed');
-  else status = state('good', `Falco is running on ${number(report.nodes.length, 'node')}`);
-
   return h('section', { class: 'card' },
-    h('div', { class: 'heading' }, h('div', { class: 'row' }, h('h2', {}, cluster.name), status),
+    h('div', { class: 'heading' }, h('div', { class: 'row' }, h('h2', {}, cluster.name), state(...clusterStatus(cluster))),
       cluster.removable && h('button', {
         onclick: () => confirmDialog(`Remove ${cluster.name}?`, 'Its token stops working at once, so its alerts are refused. Alerts it already sent stay in the history, and its Falco keeps the exceptions it has.', 'Remove', async () => {
           await api('DELETE', `/clusters/${cluster.name}`);

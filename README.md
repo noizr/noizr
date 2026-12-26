@@ -170,14 +170,31 @@ The Alert Forwarder delivers processed alerts to external systems:
 
 ### Console
 
-The Console is a web interface with four pages:
+The Console is a web interface with seven pages:
 
+- **Overview**: how many events and CVEs came in, what is left of them, and the most urgent risks
+- **Risks**: findings that belong together as one entry, the most urgent first. Each shows how the cluster, workload, program, CVEs and alerts are connected, and what to do
+- **Map**: everything behind the current risks in one picture. Select a box to see only what it is connected to
 - **Alerts**: what the AI found and why, with the original events. You confirm an alert, resolve it or mark it as a false positive. The alerts the AI held back have their own tab, so that you can check its judgment
 - **Runtime**: every container and machine with its open alerts, processes and CVEs. Those with the worst alerts and CVEs come first. Search for a CVE to see where it runs
 - **Rules**: the exceptions and the rules that alert most
 - **Clusters**: Falco's version and state on every node, the installed rules files, plugins and settings, and the agent of each cluster
 
-Users sign in with a name and password from the configuration. All users have the same rights.
+You choose the cluster at the top, for all pages that depend on it. Users sign in with a name and password from the configuration. All users have the same rights.
+
+#### How noizr finds risks
+
+There are two kinds. Both come from what noizr stores anyway, without another AI call:
+
+- **Something happened.** All alerts about a container or machine that wait for a review or were confirmed are one risk. It is as severe as its worst alert, and one step more if a program in it has a critical CVE. It ends when you resolve the alerts or mark them as false positives
+- **Something could happen.** A running program with critical CVEs is one risk of high severity, however many workloads and clusters run that image. It ends when the program no longer runs with these CVEs. This needs `processes.enabled`, see below
+
+What to keep in mind:
+
+- Noizr does not know who can reach a program, so it does not judge whether someone can exploit a CVE
+- High and lower CVEs are no risk by themselves. The Runtime page lists them
+- What to do comes from the AI for alerts. Advice about updates is derived from the scan
+- The risks can be up to ten seconds old
 
 ### Agent
 
