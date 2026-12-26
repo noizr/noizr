@@ -12,4 +12,22 @@ spec:
     protocol: TCP
     name: http
   selector:
-    app: {{ .Values.receiver.name }} 
+    app: {{ .Values.receiver.name }}
+{{- if .Values.console.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-console
+  labels:
+    app: {{ .Values.console.name }}
+spec:
+  type: {{ .Values.console.service.type }}
+  ports:
+  - port: {{ .Values.console.service.port }}
+    targetPort: {{ .Values.config.server.port }}
+    protocol: TCP
+    name: http
+  selector:
+    app: {{ .Values.console.name }}
+{{- end }}

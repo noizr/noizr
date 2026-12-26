@@ -11,24 +11,25 @@ import (
 
 // Checker reports the health of a service and what it depends on
 type Checker struct {
-	pingRedis func(context.Context) error
-	aiHealthy func() bool
+	dependency string
+	ping       func(context.Context) error
+	aiHealthy  func() bool
 }
 
-// NewChecker creates a health checker. aiHealthy is nil for services that do not
-// use an AI provider.
-func NewChecker(pingRedis func(context.Context) error, aiHealthy func() bool) *Checker {
-	return &Checker{pingRedis: pingRedis, aiHealthy: aiHealthy}
+// NewChecker creates a health checker for a service that cannot work without the
+// named dependency. aiHealthy is nil for services that do not use an AI provider.
+func NewChecker(dependency string, ping func(context.Context) error, aiHealthy func() bool) *Checker {
+	return &Checker{dependency: dependency, ping: ping, aiHealthy: aiHealthy}
 }
 
-// Handler answers health requests. Only Redis decides the overall status: while
+// Handler answers health requests. Only the dependency decides the overall status: while
 // the AI provider is down, events wait in Redis and nothing is lost.
 func (c *Checker) Handler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 
-	redisHealthy := c.pingRedis(ctx) == nil
-	components := map[string]bool{"redis": redisHealthy}
+	healthy := c.ping(ctx) == nil
+	components := map[string]bool{c.dependency: healthy}
 	if c.aiHealthy != nil {
 		components["ai"] = c.aiHealthy()
 	}
@@ -37,7 +38,7 @@ func (c *Checker) Handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status, code := "healthy", http.StatusOK
-	if !redisHealthy {
+	if !healthy {
 		status, code = "unhealthy", http.StatusServiceUnavailable
 	}
 	w.Header().Set("Content-Type", "application/json")

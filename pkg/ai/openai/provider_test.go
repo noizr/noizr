@@ -20,7 +20,7 @@ var events = []models.FalcoEvent{{Output: "shell in container", Priority: "Warni
 
 // analyze runs the provider against a server that answers with the given status
 // and message content, and returns the request the server saw
-func analyze(t *testing.T, cfg Config, status int, content string) (*models.EnrichedEvent, error, map[string]interface{}) {
+func analyze(t *testing.T, cfg Config, status int, content string) (*models.Verdict, error, map[string]interface{}) {
 	t.Helper()
 	var request map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,19 +46,19 @@ func analyze(t *testing.T, cfg Config, status int, content string) (*models.Enri
 
 func TestThreatUsesModelVerdict(t *testing.T) {
 	event, err, _ := analyze(t, Config{Model: "gpt-6-luna", ReasoningEffort: "low"}, 200,
-		"```json\n"+`{"is_threat":true,"severity":"high","confidence":0.93,"summary":"S","recommendation":"R"}`+"\n```")
+		"```json\n"+`{"is_threat":true,"severity":"high","confidence":0.93,"summary":"S","reasoning":"W","recommendation":"R"}`+"\n```")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if event.Severity != "High" || event.ConfidenceScore != 0.93 || event.Summary != "S" || event.Recommendation != "R" {
+	if !event.IsThreat || event.Severity != "High" || event.Confidence != 0.93 || event.Summary != "S" || event.Reasoning != "W" || event.Recommendation != "R" {
 		t.Fatalf("unexpected event: %+v", event)
 	}
 }
 
-func TestBenignVerdictReturnsNoEvent(t *testing.T) {
-	event, err, _ := analyze(t, Config{Model: "gpt-6-luna"}, 200, `{"is_threat":false,"confidence":0.9,"summary":"cron"}`)
-	if err != nil || event != nil {
-		t.Fatalf("got %+v, %v", event, err)
+func TestBenignVerdict(t *testing.T) {
+	verdict, err, _ := analyze(t, Config{Model: "gpt-6-luna"}, 200, `{"is_threat":false,"confidence":0.9,"summary":"cron"}`)
+	if err != nil || verdict.IsThreat || verdict.Summary != "cron" {
+		t.Fatalf("got %+v, %v", verdict, err)
 	}
 }
 

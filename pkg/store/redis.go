@@ -150,27 +150,17 @@ func (s *RedisStore) AcknowledgeEvents(ctx context.Context, streamIDs []string) 
 	}
 
 	pipe := s.Client.TxPipeline()
-	pipe.XAck(ctx, rawEventsStream, processorGroup, streamIDs...)
-	pipe.XDel(ctx, rawEventsStream, streamIDs...)
+	acknowledge(ctx, pipe, streamIDs)
 	_, err := pipe.Exec(ctx)
 	return err
 }
 
-// StoreProcessedEvent queues an enriched event for the forwarder. A keep above
-// zero limits the queue to that many of the newest events.
-func (s *RedisStore) StoreProcessedEvent(ctx context.Context, event models.EnrichedEvent, keep int64) error {
-	data, err := json.Marshal(event)
-	if err != nil {
-		return err
+func acknowledge(ctx context.Context, pipe redis.Pipeliner, streamIDs []string) {
+	if len(streamIDs) == 0 {
+		return
 	}
-
-	pipe := s.Client.TxPipeline()
-	pipe.LPush(ctx, EnrichedEventsKey, data)
-	if keep > 0 {
-		pipe.LTrim(ctx, EnrichedEventsKey, 0, keep-1)
-	}
-	_, err = pipe.Exec(ctx)
-	return err
+	pipe.XAck(ctx, rawEventsStream, processorGroup, streamIDs...)
+	pipe.XDel(ctx, rawEventsStream, streamIDs...)
 }
 
 // PopEnrichedEvent waits up to block for the oldest enriched event. The event is

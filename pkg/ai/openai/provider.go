@@ -61,11 +61,12 @@ type verdict struct {
 	Severity       string   `json:"severity"`
 	Confidence     *float64 `json:"confidence"`
 	Summary        string   `json:"summary"`
+	Reasoning      string   `json:"reasoning"`
 	Recommendation string   `json:"recommendation"`
 }
 
 // AnalyzeEvents analyzes security events using OpenAI
-func (p *Provider) AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+func (p *Provider) AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.Verdict, error) {
 	if len(events) == 0 {
 		return nil, fmt.Errorf("no events to analyze")
 	}
@@ -106,19 +107,14 @@ func (p *Provider) AnalyzeEvents(ctx context.Context, events []models.FalcoEvent
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v (finish reason %q)", ai.ErrUnanalyzable, err, resp.Choices[0].FinishReason)
 	}
-	if !*v.IsThreat {
-		p.log.Infof("AI judged %d events benign (confidence %.2f): %s", len(events), *v.Confidence, v.Summary)
-		return nil, nil
-	}
 
-	return &models.EnrichedEvent{
-		ID:              models.NewEventID(),
-		OriginalEvents:  events,
-		Summary:         v.Summary,
-		Severity:        v.Severity,
-		Recommendation:  v.Recommendation,
-		CreatedAt:       time.Now().UTC(),
-		ConfidenceScore: *v.Confidence,
+	return &models.Verdict{
+		IsThreat:       *v.IsThreat,
+		Severity:       v.Severity,
+		Confidence:     *v.Confidence,
+		Summary:        v.Summary,
+		Reasoning:      v.Reasoning,
+		Recommendation: v.Recommendation,
 	}, nil
 }
 
@@ -166,6 +162,7 @@ func parseVerdict(reply string) (*verdict, error) {
 		return nil, errors.New("verdict has no confidence between 0 and 1")
 	}
 	if !*v.IsThreat {
+		v.Severity = ""
 		return &v, nil
 	}
 
@@ -190,6 +187,18 @@ func formatEventsForAnalysis(events []models.FalcoEvent) string {
 		fmt.Fprintf(&b, "  Rule: %s\n", event.Rule)
 		fmt.Fprintf(&b, "  Source: %s\n", event.Source)
 		fmt.Fprintf(&b, "  Time: %s\n", event.Time)
+		if n := event.Occurrences(); n > 1 {
+			fmt.Fprintf(&b, "  Repeated: %d times until %s\n", n, event.LastTime)
+		}
+		if event.Cluster != "" {
+			fmt.Fprintf(&b, "  Cluster: %s\n", event.Cluster)
+		}
+		if event.Hostname != "" {
+			fmt.Fprintf(&b, "  Host: %s\n", event.Hostname)
+		}
+		if len(event.Tags) > 0 {
+			fmt.Fprintf(&b, "  Tags: %s\n", strings.Join(event.Tags, ", "))
+		}
 		b.WriteString("  Fields:\n")
 
 		keys := make([]string, 0, len(event.OutputFields))
@@ -217,6 +226,7 @@ Determine if the events represent a real security threat. Reply with one JSON ob
   "severity": "Low", "Medium", "High" or "Critical",
   "confidence": number from 0.0 to 1.0, how sure you are of is_threat,
   "summary": "concise description of what happened",
+  "reasoning": "the evidence for your judgment in one to three sentences",
   "recommendation": "specific actions to take"
 }`
 

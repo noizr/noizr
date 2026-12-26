@@ -1,0 +1,85 @@
+{{- if .Values.falco.create }}
+{{- $url := urlParse (include "noizr-agent.serverURL" .) }}
+apiVersion: instance.falcosecurity.dev/v1alpha1
+kind: Falco
+metadata:
+  name: falco
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.falco.type }}
+  {{- with .Values.falco.version }}
+  version: {{ . | quote }}
+  {{- end }}
+  podTemplateSpec:
+    spec:
+      containers:
+      - name: falco
+        env:
+        - name: NOIZR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "noizr-agent.tokenSecretName" . }}
+              key: {{ .Values.existingSecretKey }}
+        {{- if .Values.server.caSecret }}
+        volumeMounts:
+        - name: noizr-ca
+          mountPath: /etc/noizr-ca
+          readOnly: true
+      volumes:
+      - name: noizr-ca
+        secret:
+          secretName: {{ .Values.server.caSecret }}
+        {{- end }}
+---
+apiVersion: artifact.falcosecurity.dev/v1alpha1
+kind: Plugin
+metadata:
+  name: container
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+spec:
+  ociArtifact:
+    image:
+      {{- toYaml .Values.falco.containerPlugin | nindent 6 }}
+    registry:
+      {{- toYaml .Values.falco.registry | nindent 6 }}
+---
+apiVersion: artifact.falcosecurity.dev/v1alpha1
+kind: Rulesfile
+metadata:
+  name: falco-rules
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+spec:
+  priority: 50
+  ociArtifact:
+    image:
+      {{- toYaml .Values.falco.rules | nindent 6 }}
+    registry:
+      {{- toYaml .Values.falco.registry | nindent 6 }}
+---
+apiVersion: artifact.falcosecurity.dev/v1alpha1
+kind: Config
+metadata:
+  name: noizr-output
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+spec:
+  priority: 60
+  config:
+    json_output: true
+    json_include_output_property: true
+    json_include_output_fields_property: true
+    json_include_tags_property: true
+    http_output:
+      enabled: true
+      # Falco fills in the token from its environment
+      url: "{{ $url.scheme }}://{{ include "noizr-agent.cluster" . }}:${NOIZR_TOKEN}@{{ $url.host }}{{ $url.path }}/api/events/falco"
+      {{- if .Values.server.caSecret }}
+      ca_cert: /etc/noizr-ca/ca.crt
+      {{- end }}
+    {{- with .Values.falco.config }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

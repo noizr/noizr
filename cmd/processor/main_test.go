@@ -21,15 +21,16 @@ import (
 type fakeAI struct {
 	err        error
 	confidence float64
+	benign     bool
 	batches    []int
 }
 
-func (f *fakeAI) AnalyzeEvents(_ context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+func (f *fakeAI) AnalyzeEvents(_ context.Context, events []models.FalcoEvent) (*models.Verdict, error) {
 	f.batches = append(f.batches, len(events))
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &models.EnrichedEvent{ID: "id", Severity: "High", ConfidenceScore: f.confidence, OriginalEvents: events}, nil
+	return &models.Verdict{IsThreat: !f.benign, Severity: "High", Confidence: f.confidence, Summary: "S"}, nil
 }
 
 func (f *fakeAI) Close() error { return nil }
@@ -45,6 +46,7 @@ func newProcessor(t *testing.T, provider ai.Provider) *Processor {
 	cfg.ProcessorSettings.MinConfidenceScore = 0.7
 	cfg.ProcessorSettings.CorrelationTimeframeMinutes = 5
 	cfg.ProcessorSettings.IdleProcessingThresholdSeconds = 60
+	cfg.ProcessorSettings.RepeatWindowMinutes = 60
 	return restarted(&Processor{store: redisStore, ai: provider, cfg: cfg})
 }
 
@@ -54,13 +56,22 @@ func restarted(p *Processor) *Processor {
 		breaker: circuitbreaker.New(100, time.Minute, 1), workloads: map[string]*WorkloadEvents{}}
 }
 
-// receive puts n events of one container through Redis into the processor
+// receive puts n different events of one container through Redis into the processor
 func receive(t *testing.T, p *Processor, n int) {
 	t.Helper()
+	events := make([]models.FalcoEvent, n)
+	for i := range events {
+		events[i] = models.FalcoEvent{Rule: "R", Priority: "Critical",
+			OutputFields: map[string]interface{}{"container.id": "c1", "proc.name": fmt.Sprint(i)}}
+	}
+	receiveEvents(t, p, events...)
+}
+
+func receiveEvents(t *testing.T, p *Processor, events ...models.FalcoEvent) {
+	t.Helper()
 	ctx := context.Background()
-	for i := 0; i < n; i++ {
-		event := models.FalcoEvent{Output: fmt.Sprint(i), Priority: "Critical",
-			OutputFields: map[string]interface{}{"container.id": "c1"}}
+	n := len(events)
+	for _, event := range events {
 		if err := p.store.AddRawEvent(ctx, event); err != nil {
 			t.Fatal(err)
 		}
@@ -102,11 +113,85 @@ func TestThreatIsQueuedAndEventsAreFinished(t *testing.T) {
 	}
 }
 
-func TestLowConfidenceIsFiltered(t *testing.T) {
-	p := newProcessor(t, &fakeAI{confidence: 0.5})
-	receive(t, p, 1)
+func onlyAlert(t *testing.T, p *Processor) models.Alert {
+	t.Helper()
+	alerts, err := p.store.ListAlertsWithEvents(context.Background(), 0)
+	if err != nil || len(alerts) != 1 {
+		t.Fatalf("alerts %+v, err %v", alerts, err)
+	}
+	return alerts[0]
+}
+
+func TestUnforwardedVerdictsStayInHistory(t *testing.T) {
+	for want, provider := range map[string]*fakeAI{
+		models.OutcomeLowConfidence: {confidence: 0.5},
+		models.OutcomeBenign:        {confidence: 0.9, benign: true},
+	} {
+		p := newProcessor(t, provider)
+		receive(t, p, 1)
+		processIdle(p)
+		expectQueues(t, p, 0, 0)
+		if alert := onlyAlert(t, p); alert.Outcome != want || alert.Status != models.StatusOpen || alert.Summary != "S" {
+			t.Errorf("unexpected alert %+v, want %s", alert, want)
+		}
+	}
+}
+
+func shell(node, container string, pid int) models.FalcoEvent {
+	return models.FalcoEvent{Rule: "Shell", Cluster: "prod", Hostname: node, Time: fmt.Sprint("t", pid),
+		OutputFields: map[string]interface{}{"container.id": container, "proc.name": "sh",
+			"proc.pid": float64(pid), "evt.time": float64(pid)}}
+}
+
+func TestRepeatsAreMergedAndCounted(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9}
+	p := newProcessor(t, provider)
+	for round := 0; round < 2; round++ { // the second round arrives after the analysis
+		for i := 0; i < 250; i++ {
+			receiveEvents(t, p, shell("node-a", "c1", i))
+		}
+		processIdle(p)
+	}
+	expectQueues(t, p, 0, 1)
+	if fmt.Sprint(provider.batches) != "[1]" {
+		t.Fatalf("batches %v", provider.batches)
+	}
+	alert := onlyAlert(t, p)
+	if alert.EventCount != 500 || alert.OriginalEvents[0].Count != 250 || alert.OriginalEvents[0].LastTime != "t249" {
+		t.Fatalf("unexpected alert %+v", alert)
+	}
+}
+
+func TestRepeatsOfResolvedAlertAreAnalyzedAgain(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9}
+	p := newProcessor(t, provider)
+	receiveEvents(t, p, shell("node-a", "c1", 1))
 	processIdle(p)
-	expectQueues(t, p, 0, 0)
+	err := p.store.SetAlertStatus(context.Background(), onlyAlert(t, p).ID, models.StatusResolved, "admin", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiveEvents(t, p, shell("node-a", "c1", 2))
+	processIdle(p)
+	if len(provider.batches) != 2 {
+		t.Fatalf("batches %v", provider.batches)
+	}
+}
+
+func TestMachinesAreKeptApart(t *testing.T) {
+	provider := &fakeAI{confidence: 0.9}
+	p := newProcessor(t, provider)
+	receiveEvents(t, p, shell("node-a", "host", 1), shell("node-b", "host", 1))
+	processIdle(p)
+	alerts, err := p.store.ListAlerts(context.Background(), 0)
+	if err != nil || len(alerts) != 2 {
+		t.Fatalf("alerts %+v, err %v", alerts, err)
+	}
+	for _, alert := range alerts {
+		if len(alert.Nodes) != 1 || alert.Cluster != "prod" || alert.Workload != "prod/host:"+alert.Nodes[0] {
+			t.Errorf("unexpected alert %+v", alert)
+		}
+	}
 }
 
 func TestEventsSurviveOutageAndRestart(t *testing.T) {
@@ -154,7 +239,7 @@ func TestUnanalyzableEventsArePassedOn(t *testing.T) {
 func TestQueueIsLimitedWithoutForwarder(t *testing.T) {
 	p := newProcessor(t, &fakeAI{})
 	for i := 0; i < 5; i++ {
-		if err := p.store.StoreProcessedEvent(context.Background(), models.EnrichedEvent{}, 3); err != nil {
+		if err := p.store.SaveResult(context.Background(), store.Result{Forward: true, QueueLimit: 3}); err != nil {
 			t.Fatal(err)
 		}
 	}

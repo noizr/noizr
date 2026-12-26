@@ -4,7 +4,8 @@
 # This script simulates a container escape and data exfiltration attack pattern
 
 # Configuration
-API_ENDPOINT="http://localhost:8080/api/events/falco"
+API_ENDPOINT="${NOIZR_ENDPOINT:-http://localhost:8080/api/events/falco}"
+CREDENTIALS="${NOIZR_CREDENTIALS:-local:dev-token}"  # cluster name and token
 DELAY_BETWEEN_EVENTS=7  # seconds between events
 
 # Text formatting
@@ -28,6 +29,7 @@ send_event() {
   echo -e "${YELLOW}[Stage ${stage}] ${description}...${NC}"
   
   response=$(curl -s -o /dev/null -w "%{http_code}" -X POST ${API_ENDPOINT} \
+    -u "${CREDENTIALS}" \
     -H "Content-Type: application/json" \
     -d "${payload}")
     

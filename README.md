@@ -1,40 +1,32 @@
 # Noizr - Universal SOC AI Plugin
 
-Noizr is a modular, scalable system for processing security events from Falco and other security tools. It uses AI to analyze and correlate events, identifying real threats and providing detailed summaries and recommendations.
+Noizr is a modular, scalable system for processing security events from Falco and other security tools. It uses AI to analyze and correlate events, identifying real threats and providing detailed summaries and recommendations. Its web console shows every alert with the AI's reasoning, the state of Falco in all your clusters, and lets you turn false positives into Falco rule exceptions.
 
 ## Architecture Overview
 
-Noizr uses a microservices architecture with three main components that work together to process security events:
+Noizr runs once, in one cluster. Every cluster with Falco, including that one, gets a small agent.
 
 ```
-┌────────────────┐     ┌─────────────┐     ┌────────────────┐     ┌───────────────┐
-│                │     │             │     │                │     │               │
-│  Security      │────▶│   Event     │────▶│  Redis Stream  │────▶│     Event     │
-│  Tools (Falco) │     │  Receiver   │     │  (Raw Events)  │     │   Processor   │
-│                │     │             │     │                │     │   (AI-based)  │
-└────────────────┘     └─────────────┘     └────────────────┘     └───────┬───────┘
-                                                                          │
-                                                                          │ Enriched
-                                                                          │ Events
-                                                                          ▼
-                       ┌────────────────┐     ┌────────────────┐     ┌───────────────┐
-                       │                │     │                │     │  Redis List   │
-                       │    External    │◀────│     Event      │◀────│  (Processed   │
-                       │    Systems     │     │   Forwarder    │     │    Events)    │
-                       │                │     │                │     │               │
-                       └────────────────┘     └────────────────┘     └───────────────┘
+ Each cluster                       The cluster noizr runs in
+┌──────────────────────┐           ┌───────────────────────────────────────────────┐
+│ Falco ───── alerts ──┼──────────▶│ Receiver ──▶ Redis ──▶ Processor ──▶ OpenAI   │
+│   ▲                  │           │    ▲           │                              │
+│   │ exceptions       │           │    │           ├──▶ Forwarder ──▶ your webhook│
+│ Falco operator       │           │    │           │                              │
+│   ▲                  │           │    │           └──▶ Console  ◀── your browser │
+│ Agent ◀── exceptions ┼──────────▶│────┘                                          │
+│       ─── state ─────│           │                                               │
+└──────────────────────┘           └───────────────────────────────────────────────┘
 ```
 
 ### Data Flow
 
-1. Security tools (e.g., Falco) send events to the Event Receiver via webhooks
-2. Raw events are stored in Redis Streams for efficient time-series processing
-3. The Event Processor periodically analyzes recent events using AI to:
-   - Correlate related events
-   - Determine if events represent a real threat
-   - Generate a detailed summary and recommendation
-4. High-confidence threats are stored as enriched events in a Redis list (`noizr:enriched_events`)
-5. The Alert Forwarder consumes events from the Redis list and forwards them to external systems (e.g., SIEMs, alerting platforms)
+1. Falco sends its alerts to the Receiver, with the name and token of its cluster
+2. The Receiver masks credentials in the alert and stores it in a Redis Stream
+3. The Processor groups the alerts of a workload or machine and asks the AI whether they are a threat
+4. Every result goes to the alert history, which the Console shows. Threats at or above `min_confidence_score` also go to the Forwarder
+5. The Forwarder sends them to an external system, such as a SIEM
+6. You mark an alert as a false positive in the Console and approve an exception. The agents fetch it and roll it out through the Falco operator
 
 ## Docker Images
 
@@ -43,6 +35,8 @@ Noizr provides separate Docker images for each component, following microservice
 - **`ghcr.io/noizr/noizr-receiver`** - Event Receiver service
 - **`ghcr.io/noizr/noizr-processor`** - AI Event Processor service  
 - **`ghcr.io/noizr/noizr-forwarder`** - Alert Forwarder service
+- **`ghcr.io/noizr/noizr-console`** - Web console
+- **`ghcr.io/noizr/noizr-agent`** - Agent that runs next to Falco
 
 Each image contains only the necessary binary and runtime dependencies, providing:
 - Smaller attack surface
@@ -58,7 +52,9 @@ The Event Receiver provides a webhook API for receiving security events from var
 
 - HTTP service that listens on a configurable port
 - Currently supports Falco events at `/api/events/falco`
-- Validates and standardizes incoming events
+- Accepts only senders with a cluster name and its token, as HTTP basic authentication. Falco can only send them in the URL: `http://<cluster>:<token>@<receiver>/api/events/falco`
+- Masks passwords, tokens and keys it recognizes in the output and the output fields. This is done by pattern, so an unusual format can slip through
+- Serves the agents at `/api/agent/sync`
 - Stores events in Redis Streams for processing
 - Includes health check endpoint at `/health`
 
@@ -91,14 +87,18 @@ Key Redis structures used:
 - `noizr:events:raw` - Stream of raw security events that are not handled yet
 - `noizr:enriched_events` - List of enriched events waiting for the forwarder. Without a forwarder it keeps the newest 1000
 - `noizr:enriched_events:forwarding` - Enriched events being delivered
+- `noizr:alerts` and `noizr:alert:<id>` - Alert history, limited by `history`
+- `noizr:exceptions` - Rule exceptions
+- `noizr:clusters`, `noizr:cluster:<name>` and `noizr:cluster_tokens` - Clusters. Tokens are stored as hashes
 
 ### Event Processor
 
 The AI-powered Event Processor analyzes security events to identify threats:
 
-- Groups events by workload and analyzes a group once it has been idle for 60 seconds, has collected for 5 minutes, or holds 100 events
+- Groups events by cluster and workload, or by machine if they don't come from a container, and analyzes a group once it has been idle for 60 seconds, has collected for 5 minutes, or holds 100 events
 - Uses OpenAI's GPT models to analyze events (extensible to other AI providers)
-- Drops events the AI judges benign, and threats below `min_confidence_score`
+- Counts repeats: the same event is sent to the AI once, with its count. If it comes back within `repeat_window_minutes`, it is added to the earlier alert without another AI call or notification
+- Holds back events the AI judges benign, and threats below `min_confidence_score`. They stay visible in the Console
 - Keeps events in Redis until they are handled, so an OpenAI outage or a restart delays alerts but does not lose them
 - Passes on events the AI cannot analyze with a confidence of 0 and a severity taken from the Falco priority
 - Runs as a single instance, because events are correlated in memory
@@ -111,7 +111,7 @@ The AI analysis uses a specialized prompt that instructs the model to:
 4. Recommend mitigation actions
 5. Assign a confidence score to the analysis
 
-Example of an enriched event:
+Example of an enriched event. The webhook receives this, with more fields such as `cluster`, `workload`, `namespace`, `nodes`, `rules`, `eventCount` and `reasoning`:
 ```json
 {
   "id": "b78a4d2e1c06f952",
@@ -162,6 +162,34 @@ The Alert Forwarder delivers processed alerts to external systems:
 - Retries with exponential backoff, then puts the event back in the queue. A webhook may receive the same event twice, so use its `id` to spot repeats
 - Can be disabled if not needed
 
+### Console
+
+The Console is a web interface with three pages:
+
+- **Alerts**: what the AI found and why, with the original events. You confirm an alert, resolve it or mark it as a false positive. The alerts the AI held back have their own tab, so that you can check its judgment
+- **Rules**: the exceptions and the rules that alert most
+- **Clusters**: Falco's version and state on every node, the installed rules files, plugins and settings, and the agent of each cluster
+
+Users sign in with a name and password from the configuration. All users have the same rights.
+
+### Agent
+
+The agent runs in every cluster with Falco. Every 30 seconds it reports the state of Falco to the Receiver and fetches the approved exceptions. It only makes outgoing connections. Without the Falco operator it can report the Falco pods, but not apply exceptions.
+
+## Tuning Falco Rules
+
+1. Mark an alert as a false positive. Noizr suggests an exception from its events, for example "ignore `Terminal shell in container` if the image is `acme/backup` and the process is `bash`". You can edit it and choose the clusters
+2. Noizr shows which earlier events the exception would have hidden
+3. Nothing changes in Falco until you approve it. Then the agents write the exceptions of their cluster to one `Rulesfile` called `noizr-tuning`
+
+Safeguards:
+
+- An exception goes only to clusters where its rule has alerted, because Falco refuses a rules file that changes a rule it doesn't have
+- If Falco cannot load the new exceptions, noizr takes back those that changed since the last good state and tells you on the Rules page. Falco keeps running with the earlier rules meanwhile. If its pods crash after a change, the agent goes back to the last good state
+- Turning an exception off removes it from all clusters
+
+The resources of the Falco operator are still `v1alpha1`, so a new version of it can require an update of noizr.
+
 ## Setup and Deployment
 
 ### Prerequisites
@@ -170,13 +198,14 @@ The Alert Forwarder delivers processed alerts to external systems:
 - Helm 3+
 - Docker (for building and local development)
 - OpenAI API key (or other AI provider credentials)
+- The [Falco operator](https://falco.org/docs/setup/operator/), for rule exceptions and to let noizr install Falco
 - Redis (standalone or cluster)
 
 ### Detailed Installation with Helm
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/your-org/noizr.git
+   git clone https://github.com/noizr/noizr.git
    cd noizr
    ```
 
@@ -222,20 +251,67 @@ The Alert Forwarder delivers processed alerts to external systems:
 
 4. Verify the installation:
    ```bash
-   kubectl get pods -l app=noizr-receiver
-   kubectl get pods -l app=noizr-processor
-   kubectl get pods -l app=noizr-forwarder
+   kubectl get pods -l app.kubernetes.io/instance=noizr
    ```
 
-5. Access the receiver service:
+5. Open the console at http://localhost:8080 and sign in as `admin`:
    ```bash
-   # If using ClusterIP
-   kubectl port-forward svc/noizr-receiver 8080:8080
-
-   # If using LoadBalancer
-   export SERVICE_IP=$(kubectl get svc noizr-receiver -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-   echo "Service available at: http://$SERVICE_IP:8080"
+   kubectl get secret noizr-credentials -o jsonpath='{.data.admin-password}' | base64 -d; echo
+   kubectl port-forward svc/noizr-console 8080:80
    ```
+
+The chart generates the admin password and the token of the local cluster on the first install and keeps them on upgrades. Tools that only render the chart, such as Argo CD, cannot do that: set `credentials.existingSecret` there.
+
+### Connecting Falco
+
+**With the Falco operator (recommended).** Install the operator, then let noizr install Falco with its default rules and the right output:
+
+```bash
+helm repo add falcosecurity https://falcosecurity.github.io/charts
+helm upgrade --install falco-operator falcosecurity/falco-operator \
+  --namespace falco-operator --create-namespace --wait
+
+helm upgrade noizr ./deployments/helm -f values-custom.yaml --set agent.falco.create=true
+```
+
+If the operator already manages your Falco, leave out `agent.falco.create` and set only its output, as below. The agent finds Falco in any namespace.
+
+**With an existing Falco.** Set these values in `falco.yaml`, a `Config` of the operator or, below `falco`, the Falco chart:
+
+```yaml
+json_output: true
+json_include_output_property: true
+json_include_output_fields_property: true
+json_include_tags_property: true
+http_output:
+  enabled: true
+  url: "http://local:<token>@noizr-receiver.<namespace>:8080/api/events/falco"
+```
+
+The token is in the secret `noizr-credentials` as `cluster-token`:
+
+```bash
+kubectl get secret noizr-credentials -o jsonpath='{.data.cluster-token}' | base64 -d; echo
+```
+
+### Adding More Clusters
+
+1. Make the Receiver reachable for the other clusters, for example with `receiver.ingress`. Use HTTPS, because the clusters send their token with every request. The ingress exposes only `/api`
+2. Click **Add a cluster** on the Clusters page. It shows the commands to run in the new cluster, with its token. They install the chart in `deployments/helm-agent`
+
+If the Receiver's certificate comes from a private authority, put that in a secret as `ca.crt` and set `server.caSecret`.
+
+### Exposing the Console
+
+Set `console.ingress` and `console.secureCookies: true`. Serve it only over HTTPS and only to your team: it shows security events and can silence Falco rules.
+
+### Uninstalling
+
+`helm uninstall` does not remove the `Rulesfile` `noizr-tuning`, so Falco keeps its exceptions. To drop them too:
+
+```bash
+kubectl delete rulesfile noizr-tuning --namespace <namespace of Falco>
+```
 
 ### Using External Redis
 
@@ -263,7 +339,7 @@ If you're using an existing Redis instance:
 There is one image per component, selected with `--target`:
 
 ```bash
-for c in receiver processor forwarder; do
+for c in receiver processor forwarder console agent; do
   docker build -f deployments/docker/Dockerfile --target $c -t your-registry.com/your-org/noizr-$c:dev .
   docker push your-registry.com/your-org/noizr-$c:dev
 done
@@ -284,6 +360,16 @@ forwarder:
   image:
     repository: your-registry.com/your-org/noizr-forwarder
     tag: dev
+
+console:
+  image:
+    repository: your-registry.com/your-org/noizr-console
+    tag: dev
+
+agent:
+  image:
+    repository: your-registry.com/your-org/noizr-agent
+    tag: dev
 EOF
 
 # Apply the updated image values
@@ -299,6 +385,34 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `server.port` | HTTP server port | 8080 |
+
+### Receiver Configuration
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `receiver.local_cluster` | Name of the cluster noizr runs in | "local" |
+| `receiver.local_token` | Its token. Also read from `NOIZR_LOCAL_TOKEN` | "" |
+| `receiver.allow_anonymous` | Accept events without a token, as from the local cluster | false |
+
+### Console Configuration
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `console.users` | Lower-case user names and their passwords. `NOIZR_CONSOLE_ADMIN_PASSWORD` sets the user `admin` | {} |
+| `console.session_hours` | Hours until a user has to sign in again | 12 |
+| `console.secure_cookies` | Send the session cookie only over HTTPS | false |
+| `history.max_alerts` | Number of alerts to keep | 5000 |
+| `history.retention_days` | Days to keep an alert | 30 |
+
+### Agent Configuration
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `agent.server_url` | Address of the Receiver | "" |
+| `agent.cluster` | Name of this cluster | "" |
+| `agent.token` | Token of this cluster. Also read from `NOIZR_AGENT_TOKEN` | "" |
+| `agent.ca_file` | Certificate authority of the Receiver, if it is not a public one | "" |
+| `agent.interval` | Time between two reports | "30s" |
 
 ### Redis Configuration
 
@@ -337,6 +451,7 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 | `processor_settings.correlation_timeframe_minutes` | Event correlation window | 5 |
 | `processor_settings.min_confidence_score` | Minimum confidence threshold | 0.7 |
 | `processor_settings.idle_processing_threshold_seconds` | Flush batch if no events arrive for this many seconds | 60 |
+| `processor_settings.repeat_window_minutes` | Add repeats of analyzed events to the earlier alert for this long. 0 turns it off | 60 |
 
 ## Development
 
@@ -348,14 +463,20 @@ Noizr is configured via a YAML configuration file and environment variables, wit
 │   ├── receiver/       # Webhook receiver service
 │   ├── processor/      # AI processor service
 │   ├── forwarder/      # Alert forwarder service
+│   ├── console/        # Web console and its API
+│   ├── agent/          # Agent next to Falco
 ├── pkg/
 │   ├── models/         # Shared data models
 │   ├── store/          # Store implementation (Redis)
 │   ├── ai/             # AI client implementations
+│   ├── redact/         # Masking of credentials
+│   ├── tuning/         # Falco rule exceptions
+│   ├── fleet/          # What agents and the receiver exchange
 │   ├── config/         # Configuration
 │   ├── logger/         # Logging utilities
 ├── deployments/
-│   ├── helm/           # Helm charts
+│   ├── helm/           # Helm chart
+│   ├── helm-agent/     # Helm chart of the agent, for further clusters
 │   ├── docker/         # Dockerfiles
 ├── README.md
 └── go.mod
@@ -375,6 +496,11 @@ For local development:
    cat > config.yaml << EOF
    server:
      port: 8080
+   receiver:
+     local_token: "dev-token"
+   console:
+     users:
+       admin: "admin"
    redis:
      address: "localhost:6379"
      password: ""
@@ -401,6 +527,9 @@ For local development:
    
    # Run the forwarder if needed
    go run ./cmd/forwarder --port 8082 --config config.yaml --log-level debug
+
+   # Run the console, on http://localhost:8083
+   go run ./cmd/console --port 8083 --config config.yaml --log-level debug
    ```
 
 ### Testing
@@ -426,6 +555,7 @@ To test the system, you can send a sample Falco event:
 
 ```bash
 curl -X POST http://localhost:8080/api/events/falco \
+  -u local:dev-token \
   -H "Content-Type: application/json" \
   -d '{
     "output": "Suspicious outbound connection to C2 server (user=root command=nc ip=203.0.113.100)",
@@ -511,6 +641,9 @@ To restore:
 
 #### Event Receiver Issues
 
+**Problem**: Events are refused with HTTP 401
+- Put the cluster name and its token in the URL: `http://<cluster>:<token>@...`
+
 **Problem**: Events are not being received
 - Verify network connectivity to the receiver
 - Check for HTTP status codes in the logs
@@ -537,6 +670,14 @@ To restore:
 - Verify the forwarder is enabled in the configuration
 - Check the target webhook URL is accessible
 - Look for retry errors in the forwarder logs
+
+#### Agent and Exception Issues
+
+**Problem**: A cluster shows "The agent is not reporting"
+- Look at the logs of the agent in that cluster. It names the address and the reason
+
+**Problem**: An exception was taken back
+- The Rules page shows why. Correct the exception and approve it again
 
 ### Debugging
 
@@ -602,7 +743,7 @@ To add support for alternative AI providers:
    }
    
    // Implement required interface methods
-   func (p *Provider) AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.EnrichedEvent, error) {
+   func (p *Provider) AnalyzeEvents(ctx context.Context, events []models.FalcoEvent) (*models.Verdict, error) {
        // Provider-specific implementation
    }
    
@@ -657,10 +798,9 @@ Planned enhancements for Noizr:
    - Hybrid approach using rules + AI
    - Fine-tuning for specific security domains
 
-3. **Visualization and UI**
-   - Web dashboard for event monitoring
-   - Threat visualization and timeline
-   - Interactive remediation recommendations
+3. **Console**
+   - Single sign-on and roles
+   - Threat timeline
 
 4. **Advanced Correlation**
    - Cross-source event correlation
@@ -749,7 +889,7 @@ This test script is valuable for demonstrating Noizr's capabilities, testing you
 ## Quick-start
 
 ```bash
-# compile all three binaries
+# compile all binaries
 make build
 
 # start the receiver & processor (debug for extra logs)
@@ -758,18 +898,12 @@ make build
 
 # start the forwarder **only if `forwarder.enabled: true`**
 ./bin/forwarder --port 8082 --config my-config.yaml --log-level info &
+
+# start the web console on http://localhost:8083
+./bin/console --port 8083 --config my-config.yaml &
 ```
 
 ## Runtime architecture
-
-```
-Falco → receiver  (stores raw events in Redis stream)
-             ↓
-        processor (correlates, calls OpenAI, writes enriched events to
-                   Redis list `noizr:enriched_events`)
-             ↓
-         forwarder (takes events from the list, HTTP-POSTs to your webhook)
-```
 
 The processor will flush a workload batch when:
 
@@ -792,24 +926,7 @@ helm upgrade --install noizr -n noizr --create-namespace ./deployments/helm -f v
 
 ### Install Falco with Noizr Integration
 
-Install Falco in the same namespace, configured to send events to the Noizr receiver:
-
-```bash
-helm repo add falcosecurity https://falcosecurity.github.io/charts
-helm repo update
-
-helm upgrade --install falco falcosecurity/falco \
-  --namespace noizr --create-namespace \
-  --set falco.http_output.enabled=true \
-  --set falco.http_output.url="http://noizr-receiver.noizr.svc.cluster.local:8080/api/events/falco" \
-  --set falco.json_output=true \
-  --set json_include_output_property=true
-```
-
-This one-liner installs Falco with:
-- JSON-formatted output
-- HTTP output enabled and pointing to the Noizr receiver service
-- 5-second timeout for HTTP requests
+See [Connecting Falco](#connecting-falco).
 
 ### Deploy Falco Event Generator
 
@@ -843,6 +960,13 @@ You should see events flowing from Falco to Noizr within seconds of deployment.
 ```yaml
 server:
   port: 8080
+
+receiver:
+  local_token: "<token for Falco>"
+
+console:
+  users:
+    admin: "<password>"
 
 redis:
   address: "localhost:6379"
@@ -912,6 +1036,7 @@ make dev-env
 make run-receiver
 make run-processor
 make run-forwarder
+make run-console
 
 # Stop development environment
 make dev-env-stop
@@ -946,5 +1071,6 @@ make docker-push
 kubectl logs -l app=noizr-receiver
 kubectl logs -l app=noizr-processor
 kubectl logs -l app=noizr-forwarder
+kubectl logs -l app=noizr-console
 kubectl logs -l app=falco
 ```

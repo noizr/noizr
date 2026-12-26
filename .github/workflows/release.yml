@@ -71,6 +71,18 @@ jobs:
           - os: linux
             arch: arm64
             binary: forwarder
+          - os: linux
+            arch: amd64
+            binary: console
+          - os: linux
+            arch: arm64
+            binary: console
+          - os: linux
+            arch: amd64
+            binary: agent
+          - os: linux
+            arch: arm64
+            binary: agent
 
     steps:
       - name: Checkout code
@@ -157,7 +169,7 @@ jobs:
 
       - name: Build and push images
         run: |
-          for component in receiver processor forwarder; do
+          for component in receiver processor forwarder console agent; do
             docker buildx build -f ./deployments/docker/Dockerfile \
               --platform linux/amd64,linux/arm64 \
               --build-arg VERSION=${{ steps.version.outputs.version }} \
@@ -195,15 +207,18 @@ jobs:
 
       - name: Package Helm chart
         run: |
-          cd deployments/helm
-          helm dependency update
-          helm package . --version "${VERSION#v}" --app-version ${{ steps.version.outputs.version }}
+          cd deployments
+          # The main chart contains the agent's, whose version it cannot override
+          sed -i -e "s/^version: .*/version: ${VERSION#v}/" -e "s/^appVersion: .*/appVersion: \"$VERSION\"/" helm/Chart.yaml helm-agent/Chart.yaml
+          helm package helm-agent
+          helm dependency update helm
+          helm package helm
 
       - name: Upload Helm chart
         uses: actions/upload-artifact@v4
         with:
           name: noizr-helm-chart
-          path: deployments/helm/noizr-*.tgz
+          path: deployments/noizr-*.tgz
 
   release:
     name: Create Release
@@ -247,12 +262,14 @@ jobs:
             docker pull ${{ env.REGISTRY }}/noizr-receiver:${{ steps.version.outputs.version }}
             docker pull ${{ env.REGISTRY }}/noizr-processor:${{ steps.version.outputs.version }}
             docker pull ${{ env.REGISTRY }}/noizr-forwarder:${{ steps.version.outputs.version }}
+            docker pull ${{ env.REGISTRY }}/noizr-console:${{ steps.version.outputs.version }}
+            docker pull ${{ env.REGISTRY }}/noizr-agent:${{ steps.version.outputs.version }}
             ```
             
             ### ☸️ Helm Chart
-            Download the `noizr-*.tgz` chart attached below, then:
+            Download the `noizr-<version>.tgz` chart attached below (`noizr-agent-<version>.tgz` is for further clusters), then:
             ```bash
-            helm install noizr ./noizr-*.tgz --set config.openai.api_key=<your-key>
+            helm install noizr ./noizr-<version>.tgz --set config.openai.api_key=<your-key>
             ```
             
             ### 📋 Release Notes

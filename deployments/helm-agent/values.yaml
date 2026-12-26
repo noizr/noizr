@@ -1,0 +1,57 @@
+# Values for the noizr agent. It reports the state of Falco to noizr and applies
+# the approved rule exceptions. It only makes outgoing connections.
+
+server:
+  # Address of the noizr receiver. Use https outside of its cluster: the token is
+  # sent with every request.
+  url: ""
+  # Secret with the certificate authority of the receiver as "ca.crt", if it is not
+  # a public one
+  caSecret: ""
+
+# Name and token, as given when the cluster was added in the console
+cluster: ""
+token: ""
+# Name of a secret that holds the token, instead of token
+existingSecret: ""
+existingSecretKey: token
+
+interval: 30s
+
+image:
+  repository: ghcr.io/noizr/noizr-agent
+  tag: ""  # Defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+
+global:
+  imagePullSecrets: []
+
+# Installs Falco with its default rules and lets it send its alerts to noizr. The
+# Falco operator has to be installed before.
+falco:
+  create: false
+  version: ""  # Defaults to the operator's
+  type: DaemonSet
+  # Where the rules and the plugin come from, as "registry" in the operator's resources
+  registry:
+    name: ghcr.io
+  rules:
+    repository: falcosecurity/rules/falco-rules
+    tag: latest
+  containerPlugin:
+    repository: falcosecurity/plugins/plugin/container
+    tag: latest
+  # More settings of falco.yaml
+  config: {}
+
+resources:
+  limits:
+    cpu: 200m
+    memory: 256Mi
+  requests:
+    cpu: 20m
+    memory: 64Mi
+
+nodeSelector: {}
+affinity: {}
+tolerations: []

@@ -7,6 +7,20 @@ data:
     server:
       port: {{ .Values.config.server.port }}
 
+    receiver:
+      local_cluster: {{ .Values.receiver.clusterName | quote }}
+      allow_anonymous: {{ .Values.receiver.allowAnonymous }}
+      # local_token is injected via environment variable
+
+    console:
+      session_hours: {{ .Values.console.sessionHours }}
+      secure_cookies: {{ .Values.console.secureCookies }}
+      # the admin password is injected via environment variable
+
+    history:
+      max_alerts: {{ int .Values.console.history.maxAlerts }}
+      retention_days: {{ int .Values.console.history.retentionDays }}
+
     redis:
       address: {{ include "noizr.redisAddress" . | quote }}
       db: {{ .Values.config.redis.db }}
@@ -30,6 +44,7 @@ data:
       correlation_timeframe_minutes: {{ .Values.processor.correlationTimeframeMinutes }}
       min_confidence_score: {{ .Values.processor.minConfidenceScore }}
       idle_processing_threshold_seconds: {{ .Values.processor.idleProcessingThresholdSeconds }}
+      repeat_window_minutes: {{ .Values.processor.repeatWindowMinutes }}
 
     forwarder:
       enabled: {{ .Values.forwarder.enabled }}

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "noizr-agent.name" . }}
+  labels:
+    {{- include "noizr-agent.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    server:
+      port: 8080
+    agent:
+      server_url: {{ include "noizr-agent.serverURL" . | quote }}
+      cluster: {{ include "noizr-agent.cluster" . | quote }}
+      interval: {{ .Values.interval | quote }}
+      {{- if .Values.server.caSecret }}
+      ca_file: /etc/noizr-ca/ca.crt
+      {{- end }}
+      # token is injected via environment variable
